@@ -43,8 +43,12 @@ export async function packingPDF(title, text, { logo, fonts } = {}) {
     logo ?? localAsset('granitrans-logo.png'),
     fonts ?? Promise.all([localAsset('NotoSans-Regular.ttf'), localAsset('NotoSans-Bold.ttf')]),
   ]);
-  const options = { subset: true, features: { liga: false, clig: false } };
-  const [regular, bold] = await Promise.all(fontBytes.map((bytes) => pdf.embedFont(bytes, options)));
+  // Fontkit's TrueType subsets can truncate odd loca offsets and damage glyph
+  // outlines. Embedding the full shipped fonts preserves the tables and IDs.
+  const names = ['NotoSans-Regular', 'NotoSans-Bold'];
+  const [regular, bold] = await Promise.all(fontBytes.map((bytes, index) => pdf.embedFont(bytes, {
+    subset: false, customName: names[index], features: { liga: false, clig: false },
+  })));
   const mark = await pdf.embedPng(logoBytes);
   const regularGlyphs = new Set(regular.getCharacterSet());
   const boldGlyphs = new Set(bold.getCharacterSet());

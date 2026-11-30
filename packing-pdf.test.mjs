@@ -20,6 +20,22 @@ const fixture = [
 ];
 const normalized = (value) => value.normalize('NFC').replace(/\s+/gu, ' ').trim();
 
+test('embeds complete Regular and Bold TrueType files with their original names', async () => {
+  const pdf = await toPDF('PACKING LIST – Déchargement à Paris', 'Envío de São João.');
+  const { context } = await PDFLib.PDFDocument.load(pdf);
+  const embedded = new Map();
+  for (const [, object] of context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFLib.PDFDict) || !object.has(PDFLib.PDFName.of('FontFile2'))) continue;
+    const name = object.lookup(PDFLib.PDFName.of('FontName'), PDFLib.PDFName).decodeText();
+    const stream = object.lookup(PDFLib.PDFName.of('FontFile2'), PDFLib.PDFRawStream);
+    embedded.set(name, Buffer.from(PDFLib.decodePDFRawStream(stream).decode()));
+  }
+  assert.deepEqual(embedded, new Map([
+    ['NotoSans-Regular', regular],
+    ['NotoSans-Bold', bold],
+  ]));
+});
+
 function extract(t, pdf, flag) {
   const conversion = spawnSync('pdftotext', [flag, '-', '-'], { input: pdf, encoding: 'utf8' });
   if (conversion.error?.code === 'ENOENT') {

@@ -52,6 +52,8 @@ npm --prefix worker run test:runtime
 
 Os testes de navegador usam Python e Playwright. Instale os navegadores com `python3 -m playwright install chromium firefox` e execute `python3 -B -m unittest discover -s tests -v`. Os testes simulam o Access e executam o HTML de autenticação do Worker compilado em Chromium e Firefox. Os fluxos da aplicação usam o caminho `/granitrans-packing-lists/`.
 
+O teste gráfico de PDF compara os glifos renderizados pelo Poppler e pelo MuPDF com as fontes originais. Para o executar, tenha `pdftoppm` e `pdftotext` no `PATH` e os módulos Python `PyMuPDF` e `Pillow` instalados.
+
 As [guias sintéticas e os resultados esperados](tests/fixtures/gpt-6-luna/) servem de referência para a futura validação real. Os testes locais usam respostas simuladas.
 
 Os ícones são do Bootstrap Icons 1.13.1, com a licença em `assets/bootstrap-icons.LICENSE`.
