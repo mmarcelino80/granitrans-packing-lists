@@ -5,10 +5,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+from importlib import import_module, metadata
 from pathlib import Path
 
 
 REPOSITORY = "https://github.com/mmarcelino80/granitrans-packing-lists.git"
+BRANCH = "feat/packing-list-v02-openai"
 MANIFEST = "private-preview-revision.txt"
 TOOLS_DIRECTORY = Path(__file__).resolve().parent
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -18,14 +21,14 @@ class RevisionError(RuntimeError):
     """A revision or checkout failed the launcher's checks."""
 
 
-def git(directory, *args, check=True, binary=False):
+def git(directory, *args, check=True, binary=False, timeout=20):
     environment = os.environ.copy()
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         environment.pop(name, None)
     decoding = {} if binary else {"encoding": "utf-8", "errors": "replace"}
     return subprocess.run(
         ["git", "-C", str(directory), *args],
-        capture_output=True, check=check, timeout=20, env=environment, **decoding,
+        capture_output=True, check=check, timeout=timeout, env=environment, **decoding,
     )
 
 
@@ -86,19 +89,66 @@ def verify_checkout(directory, revision):
         raise RevisionError("Não foi possível verificar a cópia de testes. Execute a instalação inicial.") from None
 
 
+def provision_checkout(root, revision):
+    if not COMMIT.fullmatch(revision):
+        raise RevisionError("O identificador da revisão é inválido.")
+    destination = root / f"app-{revision}"
+    if destination.resolve() != root.resolve() / destination.name:
+        raise RevisionError("A pasta da revisão aponta para outro local.")
+    if destination.exists():
+        verify_checkout(destination, revision)
+        return destination
+
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="instalacao-", dir=root) as temporary:
+            stage = Path(temporary) / "checkout"
+            git(root, "clone", "--no-checkout", "--no-tags", "--single-branch", "--branch", BRANCH,
+                "--", REPOSITORY, str(stage), timeout=180)
+            git(stage, "checkout", "--detach", revision)
+            verify_checkout(stage, revision)
+            stage.rename(destination)
+    except (OSError, subprocess.SubprocessError):
+        raise RevisionError("O Git não conseguiu obter ou preparar a revisão. Verifique o acesso ao repositório e a pasta de testes.") from None
+    return destination
+
+
+def check_existing_environment(root, requirements):
+    if sys.prefix == sys.base_prefix or Path(sys.prefix).resolve() != (root / "venv").resolve():
+        raise RevisionError("Não foi encontrado o ambiente Python da instalação privada existente.")
+
+    try:
+        for entry in requirements.read_text(encoding="utf-8").splitlines():
+            package, expected = entry.split("==")
+            if metadata.version(package) != expected:
+                raise RevisionError("As dependências instaladas não correspondem ao pacote. Execute o instalador para as reparar.")
+        import_module("playwright.sync_api")
+    except (OSError, ValueError, ImportError):
+        raise RevisionError("Não foi possível validar as dependências existentes. Execute o instalador para as reparar.") from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-checkout", type=Path)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--verify-checkout", type=Path)
+    action.add_argument("--install-checkout", type=Path)
+    action.add_argument("--update-checkout", type=Path)
     parser.add_argument("--revision")
     options = parser.parse_args()
     try:
         revision = resolve_revision()
-        if options.verify_checkout is None:
-            print(revision)
-        else:
+        if options.verify_checkout is not None:
             if options.revision != revision:
                 raise RevisionError("A revisão do lançador mudou durante a instalação.")
             verify_checkout(options.verify_checkout, revision)
+        elif options.install_checkout is not None or options.update_checkout is not None:
+            root = options.install_checkout or options.update_checkout
+            if options.update_checkout is not None:
+                check_existing_environment(root, TOOLS_DIRECTORY / "private-preview-requirements.txt")
+            print(f"Revisão do teste privado: {revision}", flush=True)
+            provision_checkout(root, revision)
+        else:
+            print(revision)
     except RevisionError as error:
         print(error, file=sys.stderr)
         return 1

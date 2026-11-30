@@ -69,7 +69,6 @@ function groupRows(rows, language) {
 
 export function organizeGuides(documents, { mobile = false, route = [], date = '' } = {}) {
   const groups = new Map();
-  const warnings = [];
   const blocked = [];
   for (const guide of documents) {
     const unload = warehouse(guide.unloadingWarehouse);
@@ -78,8 +77,10 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
       blocked.push(tag(!unload ? 'Local de descarga por confirmar.' : 'A descarga não faz parte da rota francesa selecionada.'));
       continue;
     }
-    if (!groups.has(unload)) groups.set(unload, { unloading: unload, rows: [], dates: new Set() });
+    if (!groups.has(unload)) groups.set(unload, { unloading: unload, rows: [], dates: new Set(), warnings: [], guideIds: [] });
     const group = groups.get(unload);
+    const { warnings } = group;
+    group.guideIds.push(guide.id);
     if (/^\d{4}-\d\d-\d\d$/u.test(guide.loadingDate ?? '')) group.dates.add(guide.loadingDate);
     if (!warehouse(guide.loadingWarehouse)) warnings.push(tag('Local de carga por confirmar.'));
     const report = (issues, prefix = '') => warnings.push(...issues.map(({ detail, field }) => tag(prefix + (detail || field))));
@@ -114,7 +115,7 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
     if (!count) warnings.push(tag('Nenhum material identificado.'));
   }
 
-  const results = [...groups.values()].map(({ unloading, rows, dates }) => {
+  const results = [...groups.values()].map(({ unloading, rows, dates, warnings, guideIds }) => {
     const language = documentLanguage(unloading);
     const title = documentTitle(unloading);
     if (dates.size > 1) warnings.push(`${unloading}: datas de carregamento divergentes.`);
@@ -142,15 +143,7 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
       }
     }
     if (mobile && !loadingDate) warnings.push(`${unloading}: data de carregamento por confirmar.`);
-    return { unloading, title, text, rows, loadingDate };
+    return { unloading, title, text, rows, loadingDate, guideIds: guideIds.sort(), warnings: [...new Set(warnings)] };
   });
-  if (mobile && results.length > 1) {
-    const rows = results.flatMap((result) => result.rows);
-    const stops = [...new Set([...route, ...rows.map(({ destination }) => destination)])];
-    results.splice(0, results.length, {
-      unloading: route.join(' – '), title: 'Packing List', rows,
-      text: buildPackingList({ date: date || results[0].loadingDate, route, sectionRoute: stops, materials: groupRows(rows.filter((row) => row.quantity !== '?' && row.unit), 'pt-fr') }),
-    });
-  }
-  return { results, warnings: [...new Set(warnings)], blocked };
+  return { results, blocked };
 }

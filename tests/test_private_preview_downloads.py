@@ -1,0 +1,170 @@
+import ctypes
+import io
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from shutil import which
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+from uuid import UUID
+
+from playwright.sync_api import sync_playwright
+
+from tools.private_preview import (
+    APP_FILES,
+    APP_SECURITY,
+    APP_URL,
+    downloads_directory,
+    persist_downloads,
+    save_preview_export,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+TITLE = "PACKING LIST - Descarga em Paris"
+
+BOOTSTRAP = """
+import { createLogisticsUI } from './logistics-ui.mjs';
+const file = new File(['Fictícia'], 'teste.pdf');
+const ui = createLogisticsUI(globalThis.document.querySelector('main'), () => ({
+  route: ['Paris'], date: '2026-11-30', guides: [file], busy: false,
+}));
+ui.receive([{ files: [file], document: {
+  id: 'fixture', name: 'teste.pdf', loadingWarehouse: 'Braga',
+  unloadingWarehouse: 'Paris', loadingDate: '2026-11-30', issues: [], totals: [],
+  pages: [{ page: 1, issues: [], totals: [], lines: [{
+    destination: 'Paris', quantity: '2', unit: 'Chapas', description: 'Ação Œuvre',
+    commercialName: 'Ação Œuvre', issues: [],
+  }] }],
+} }]);
+"""
+
+
+class StubDownload:
+    def __init__(self, filename, body):
+        self.suggested_filename = filename
+        self.body = body
+
+    def save_as(self, path):
+        path.write_bytes(self.body)
+
+
+class PreviewDownloadTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name) / "Transferências"
+
+    def test_repeated_exports_keep_the_original_file(self):
+        first = save_preview_export(StubDownload(TITLE + ".pdf", b"%PDF-first"), self.directory)
+        second = save_preview_export(StubDownload(TITLE + ".pdf", b"%PDF-second"), self.directory)
+        self.assertEqual(first.name, TITLE + ".pdf")
+        self.assertEqual(second.name, TITLE + " (2).pdf")
+        self.assertEqual(first.read_bytes(), b"%PDF-first")
+        self.assertEqual(second.read_bytes(), b"%PDF-second")
+        self.assertCountEqual(self.directory.iterdir(), [first, second])
+
+    def test_rejects_paths_and_file_types_that_are_not_exports(self):
+        for name in ("../any.pdf", "PACKING LIST - ../any.txt", r"PACKING LIST - ..\any.pdf",
+                     "PACKING LIST - stream:evil.pdf", "PACKING LIST - bad.exe", "unrelated.pdf"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                save_preview_export(StubDownload(name, b"Rejected"), self.directory)
+
+    def test_failed_download_does_not_leave_a_partial_export(self):
+        class FailedDownload(StubDownload):
+            def save_as(self, path):
+                super().save_as(path)
+                raise OSError("Export interrupted")
+
+        with self.assertRaises(OSError):
+            save_preview_export(FailedDownload(TITLE + ".pdf", b"%PDF-partial"), self.directory)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_non_windows_uses_local_downloads_directory(self):
+        with patch("sys.platform", "linux"), patch("pathlib.Path.home", return_value=self.directory.parent):
+            self.assertEqual(downloads_directory(), self.directory.parent / "Downloads")
+
+    def test_windows_uses_the_redirected_downloads_known_folder(self):
+        known_folder = UUID("374de290-123f-4565-9164-39c4925e467b")
+        buffer = ctypes.create_unicode_buffer(str(self.directory))
+
+        def get_folder(guid, flags, user, output):
+            self.assertEqual(ctypes.string_at(guid, 16), known_folder.bytes_le)
+            self.assertEqual(flags, 0)
+            self.assertIsNone(user)
+            ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(buffer)
+            return 0
+
+        libraries = {"shell32": Mock(SHGetKnownFolderPath=Mock(side_effect=get_folder)), "ole32": Mock()}
+        with patch("sys.platform", "win32"), patch.object(ctypes, "WinDLL", libraries.get, create=True):
+            self.assertEqual(downloads_directory(), self.directory)
+        freed = libraries["ole32"].CoTaskMemFree.call_args.args[0]
+        self.assertEqual(freed.value, ctypes.addressof(buffer))
+
+    def test_windows_resolution_error_returns_no_alternate_directory(self):
+        libraries = {"shell32": Mock(SHGetKnownFolderPath=Mock(return_value=-1)), "ole32": Mock()}
+        with patch("sys.platform", "win32"), patch.object(ctypes, "WinDLL", libraries.get, create=True):
+            with self.assertRaises(OSError):
+                downloads_directory()
+
+    def test_ignores_exports_from_outside_the_approved_preview_page(self):
+        page = Mock(url="https://elsewhere.invalid/")
+        persist_downloads(page, self.directory)
+        event, callback = page.on.call_args.args
+        self.assertEqual(event, "download")
+        other_origin = Mock(url="blob:https://elsewhere.invalid/test")
+        callback(other_origin)
+        page.url = APP_URL
+        callback(other_origin)
+        self.assertFalse(self.directory.exists())
+        other_origin.save_as.assert_not_called()
+
+    def test_desktop_pdf_and_mobile_txt_survive_closing_browser(self):
+        with sync_playwright() as playwright, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            browser = playwright.chromium.launch(
+                executable_path=which("chromium"), proxy={"server": "http://127.0.0.1:1"},
+            )
+            for width, button in ((1280, "Descarregar PDF"), (390, "Descarregar TXT")):
+                with self.subTest(width=width):
+                    context = browser.new_context(
+                        offline=True, accept_downloads=True, service_workers="block",
+                        viewport={"width": width, "height": 844},
+                    )
+                    context.route("**/*", self.serve)
+                    page = context.new_page()
+                    persist_downloads(page, self.directory)
+                    page.goto(APP_URL, wait_until="load")
+                    page.get_by_role("button", name="Aprovar", exact=True).click()
+                    with page.expect_download() as completed:
+                        page.get_by_role("button", name=button).click()
+                    temporary_file = completed.value.path()
+                    context.close()
+                    self.assertFalse(temporary_file.exists())
+            browser.close()
+
+        pdf = self.directory / (TITLE + ".pdf")
+        txt = self.directory / (TITLE + ".txt")
+        self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
+        self.assertIn("Ação Œuvre", txt.read_text(encoding="utf-8"))
+        self.assertEqual({file.name for file in self.directory.iterdir()}, {pdf.name, txt.name})
+
+    def serve(self, route):
+        url = route.request.url
+        if url == APP_URL:
+            route.fulfill(
+                headers=APP_SECURITY, content_type="text/html",
+                body='<main></main><script type="module" src="./test-export.mjs"></script>',
+            )
+            return
+        if url == APP_URL + "test-export.mjs":
+            route.fulfill(headers=APP_SECURITY, content_type="text/javascript", body=BOOTSTRAP)
+            return
+        if url.startswith(APP_URL):
+            path = url[len(APP_URL):]
+            if path in APP_FILES:
+                route.fulfill(headers=APP_SECURITY, content_type=APP_FILES[path], body=(ROOT / path).read_bytes())
+                return
+        route.abort()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,6 +9,7 @@ import secrets
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, time
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -317,6 +318,77 @@ def write_metric(mode, filename, status, elapsed_ms):
         print("Não foi possível guardar a duração no ficheiro local.", file=sys.stderr, flush=True)
 
 
+def downloads_directory():
+    if sys.platform != "win32":
+        return Path.home() / "Downloads"
+
+    import ctypes
+    from uuid import UUID
+
+    # Use the current user's Downloads known folder, including any redirection.
+    class GUID(ctypes.Structure):
+        _fields_ = [("data1", ctypes.c_uint32), ("data2", ctypes.c_uint16),
+                    ("data3", ctypes.c_uint16), ("data4", ctypes.c_ubyte * 8)]
+
+    folder = GUID.from_buffer_copy(UUID("374de290-123f-4565-9164-39c4925e467b").bytes_le)
+    get_folder = ctypes.WinDLL("shell32").SHGetKnownFolderPath
+    get_folder.argtypes = [ctypes.POINTER(GUID), ctypes.c_uint32,
+                           ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    get_folder.restype = ctypes.c_long
+    free_folder = ctypes.WinDLL("ole32").CoTaskMemFree
+    free_folder.argtypes = [ctypes.c_void_p]
+    free_folder.restype = None
+
+    path = ctypes.c_void_p()
+    try:
+        if get_folder(ctypes.byref(folder), 0, None, ctypes.byref(path)) < 0 or not path.value:
+            raise OSError("A pasta Transferências não está disponível.")
+        return Path(ctypes.wstring_at(path))
+    finally:
+        if path.value:
+            free_folder(path)
+
+
+def save_preview_export(download, directory):
+    name = download.suggested_filename
+    if not re.fullmatch(r"PACKING LIST - [^<>:\"/\\|?*\x00-\x1f]{1,180}\.(?:pdf|txt)", name):
+        raise ValueError("Nome de ficheiro de exportação inválido.")
+    filename = Path(name)
+
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".granitrans-", dir=directory) as temporary:
+        pending = Path(temporary) / "export"
+        download.save_as(pending)
+        number = 1
+        while True:
+            candidate = directory / (name if number == 1 else f"{filename.stem} ({number}){filename.suffix}")
+            try:
+                if sys.platform == "win32":
+                    pending.rename(candidate)
+                else:
+                    os.link(pending, candidate)
+                return candidate
+            except FileExistsError:
+                number += 1
+
+
+def persist_downloads(page, directory=None):
+    def save(download):
+        view_url = page.url.split("#", 1)[0]
+        if view_url not in {APP_URL, APP_URL + "index.html"}:
+            return
+        if not download.url.startswith(f"blob:{policy.APP_ORIGIN}/"):
+            return
+        try:
+            saved = save_preview_export(download, directory if directory is not None else downloads_directory())
+        except (BrowserError, OSError, ValueError):
+            print("Não foi possível guardar a exportação em Transferências.", file=sys.stderr, flush=True)
+        else:
+            print(f"Exportação guardada em: {saved}", flush=True)
+
+    page.on("download", save)
+
+
 def run_preview(source, mode, case):
     fixture = policy.load_fixture(source, case) if case is not None else None
     launch_options = {"channel": "msedge", "headless": False, "args": ["--start-maximized"]}
@@ -325,9 +397,10 @@ def run_preview(source, mode, case):
         launch_options["proxy"] = {"server": "http://127.0.0.1:9", "bypass": "<-loopback>"}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**launch_options)
-        context = browser.new_context(locale="pt-PT", service_workers="block", no_viewport=True)
+        context = browser.new_context(locale="pt-PT", service_workers="block", no_viewport=True, accept_downloads=True)
         configure_preview(context, source, mode=mode, case=case, record=write_metric)
         page = context.new_page()
+        persist_downloads(page)
         page.goto(APP_URL)
         if fixture is not None:
             page.locator("#guides").set_input_files(fixture.file_payload())

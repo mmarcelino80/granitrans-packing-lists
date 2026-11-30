@@ -29,13 +29,26 @@ test('recognizes official warehouses and derives document language from physical
   assert.match(results[2].title, /Descarga em Paris \/ Déchargement à Paris/);
 });
 test('uses discharge fallback only when destination was not explicitly uncertain', () => {
-  const { results, warnings, blocked } = organizeGuides([
+  const { results, blocked } = organizeGuides([
     guide('Negrais', [{ ...material, destination: 'Loulé' }, material, { ...material, destination: 'Logística' }]),
     guide(''),
   ]);
   assert.deepEqual(results[0].rows.map((row) => row.destination), ['Loulé', 'Negrais', 'Destino por confirmar']);
   assert.equal(blocked.length, 1);
-  assert.ok(warnings.some((message) => message.includes('Destino final')));
+  assert.ok(results[0].warnings.some((message) => message.includes('Destino final')));
+});
+
+test('French route retains separate results and warning scope for each discharge', () => {
+  const route = ['Paris', 'Valence'];
+  const { results, blocked } = organizeGuides([
+    guide('Paris', [{ ...material, quantity: null, issues: [{ field: 'quantity', detail: 'Quantidade ilegível.' }] }]),
+    guide('Valence'),
+  ], { mobile: true, route });
+  assert.deepEqual(blocked, []);
+  assert.deepEqual(results.map(({ unloading }) => unloading), route);
+  assert.match(results[0].warnings.join('\n'), /Quantidade ilegível/);
+  assert.deepEqual(results[1].warnings, []);
+  assert.match(results[1].text, /primeira descarga em Paris/);
 });
 test('groups identical editions across lot identifiers and keeps finishes and customers separate', () => {
   const { results: [result] } = organizeGuides([guide('Braga', [

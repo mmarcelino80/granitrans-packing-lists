@@ -1,11 +1,13 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from tools.package_private_preview import FILES, MANIFEST_PATH, package
 from tools.private_preview_revision import (
-    MANIFEST, REPOSITORY, RevisionError, committed_revision, git, resolve_revision, verify_checkout,
+    BRANCH, MANIFEST, REPOSITORY, RevisionError, check_existing_environment, committed_revision,
+    git, provision_checkout, resolve_revision, verify_checkout,
 )
 
 
@@ -94,6 +96,55 @@ class PrivatePreviewRevisionTests(unittest.TestCase):
         git(self.repository, "remote", "set-url", "origin", "https://example.test/repo.git")
         with self.assertRaisesRegex(RevisionError, "origem Git"):
             verify_checkout(self.repository, self.first)
+
+    def test_preparing_new_revision_preserves_previous_copy_and_reuses_existing_checkout(self):
+        app_file = self.repository / "tools/private_preview.py"
+        app_file.write_bytes(b"new revision\n")
+        second = self.commit("Nova revisão")
+        git(self.repository, "branch", "-f", BRANCH, second)
+        root = self.base / "Windows com espaços"
+        with patch("tools.private_preview_revision.REPOSITORY", self.repository.as_uri()):
+            previous = provision_checkout(root, self.first)
+            edits = previous / "preservar.txt"
+            edits.write_text("cópia anterior", encoding="utf-8")
+            updated = provision_checkout(root, second)
+            self.assertEqual(updated, root / f"app-{second}")
+            self.assertEqual((updated / "tools/private_preview.py").read_bytes(), b"new revision\n")
+            self.assertEqual(edits.read_text(encoding="utf-8"), "cópia anterior")
+            self.assertEqual(provision_checkout(root, second), updated)
+
+            edited = updated / "alterado.txt"
+            edited.write_text("não remover", encoding="utf-8")
+            with self.assertRaisesRegex(RevisionError, "tem alterações locais"):
+                provision_checkout(root, second)
+            self.assertEqual(edited.read_text(encoding="utf-8"), "não remover")
+            self.assertEqual(set(root.iterdir()), {previous, updated})
+
+    def test_unavailable_revision_removes_only_temporary_checkout(self):
+        git(self.repository, "branch", "-f", BRANCH, self.first)
+        root = self.base / "Atualização falhada"
+        with patch("tools.private_preview_revision.REPOSITORY", self.repository.as_uri()):
+            original = provision_checkout(root, self.first)
+            with self.assertRaisesRegex(RevisionError, "não conseguiu obter"):
+                provision_checkout(root, "f" * 40)
+            verify_checkout(original, self.first)
+            self.assertEqual(list(root.iterdir()), [original])
+
+    def test_update_validates_the_shared_virtual_environment_dependencies_in_place(self):
+        requirements = self.base / "requirements.txt"
+        requirements.write_text("playwright==1.62.0\n", encoding="utf-8")
+        prefix = self.base / "venv"
+        with patch("tools.private_preview_revision.sys.prefix", str(prefix)):
+            with patch("tools.private_preview_revision.metadata.version", return_value="1.62.0") as version:
+                with patch("tools.private_preview_revision.import_module") as import_dependency:
+                    check_existing_environment(self.base, requirements)
+            version.assert_called_once_with("playwright")
+            import_dependency.assert_called_once_with("playwright.sync_api")
+            with patch("tools.private_preview_revision.metadata.version", return_value="1.0"):
+                with self.assertRaisesRegex(RevisionError, "não correspondem"):
+                    check_existing_environment(self.base, requirements)
+            with self.assertRaisesRegex(RevisionError, "ambiente Python"):
+                check_existing_environment(self.base / "outra instalação", requirements)
 
 
 if __name__ == "__main__":

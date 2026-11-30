@@ -2,7 +2,8 @@ import { organizeGuides } from './logistics.mjs';
 
 const small = matchMedia('(max-width: 860px)');
 const make = (tag, value) => Object.assign(document.createElement(tag), { textContent: value });
-const fileName = (value) => 'packing-list-' + value.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+const fileName = (unloading, extension) =>
+  `PACKING LIST - Descarga ${unloading === 'Santiago' ? 'en' : 'em'} ${unloading}.${extension}`;
 
 function download(bytes, name, type) {
   const url = URL.createObjectURL(new Blob([bytes], { type }));
@@ -13,84 +14,108 @@ function download(bytes, name, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function resizeEditor(editor) {
+  editor.style.height = 'auto';
+  editor.style.height = editor.scrollHeight + editor.offsetHeight - editor.clientHeight + 'px';
+}
+
 export function createLogisticsUI(container, context) {
   const drafts = new Map();
   const files = new Map();
-  let confirmed = false;
-  let dataSignature;
   const heading = make('h2', 'Resultado');
   const status = make('p', '');
   status.setAttribute('role', 'status');
   const notices = make('ul', '');
-  const confirm = make('button', 'Confirmar conferência dos avisos');
+  notices.className = 'logistics-global-notices';
   const cards = make('div', '');
-  container.replaceChildren(heading, status, notices, confirm, cards);
-  confirm.addEventListener('click', () => {
-    if (window.confirm('Confirma que verificou os avisos nas guias e corrigiu o texto?')) {
-      confirmed = true;
-      render();
-    }
-  });
+  container.replaceChildren(heading, status, notices, cards);
+  let lastWidth;
+  new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (width === lastWidth) return;
+    lastWidth = width;
+    cards.querySelectorAll('textarea').forEach(resizeEditor);
+  }).observe(cards);
 
   function render() {
     const { route, date, guides, busy } = context();
-    const documents = [...new Map(guides.filter((file) => files.has(file)).map((file) => {
-      const doc = files.get(file);
-      return [doc.id, doc];
-    })).values()];
+    for (const file of files.keys()) if (!guides.includes(file)) files.delete(file);
+    const documents = [...new Map([...files.values()].map((doc) => [doc.id, doc])).values()];
     const mobile = small.matches;
-    const { results, warnings, blocked } = organizeGuides(documents, { mobile, route, date });
-    const pending = guides.filter((file) => !files.has(file));
-    const signature = JSON.stringify([mobile, route, date, documents.map(({ id }) => id), guides.length]);
-    if (dataSignature !== signature) {
-      confirmed = false;
-      for (const draft of drafts.values()) draft.approved = false;
-      dataSignature = signature;
+    const { results, blocked } = organizeGuides(documents, { mobile, route, date });
+    const pending = guides.some((file) => !files.has(file));
+    const safetyLock = busy || pending || blocked.length > 0;
+    const layout = mobile ? 'mobile:' : 'desktop:';
+    const currentKeys = new Set(results.map(({ unloading }) => layout + unloading));
+    for (const key of drafts.keys()) {
+      if (!guides.length || (key.startsWith(layout) && !currentKeys.has(key))) drafts.delete(key);
     }
+
     status.textContent = results.length ? '' : 'Anexe e analise as guias para preparar a Packing List.';
     notices.replaceChildren(...[
-      ...blocked, ...warnings, ...(documents.length && pending.length ? ['Existem guias por analisar.'] : []),
+      ...blocked, ...(documents.length && pending ? ['Existem guias por analisar com descarga ainda desconhecida.'] : []),
     ].map((message) => make('li', message)));
     notices.hidden = !notices.childNodes.length;
-    confirm.hidden = mobile || !warnings.length || confirmed || Boolean(blocked.length || pending.length || busy);
     cards.replaceChildren();
     for (const result of results) {
-      const { title, text, unloading } = result;
-      let draft = drafts.get(unloading);
-      if (!draft || !draft.edited) {
-        draft = { text, approved: draft?.text === text && draft.approved, edited: false };
-        drafts.set(unloading, draft);
-      } else if (draft.generated !== undefined && draft.generated !== text) {
-        draft.stale = true;
+      const { title, text, unloading, warnings, guideIds } = result;
+      const key = layout + unloading;
+      const signature = JSON.stringify([guideIds, text, warnings]);
+      let draft = drafts.get(key);
+      if (!draft) {
+        draft = { text, signature, approved: false, edited: false, confirmed: false, stale: false };
+        drafts.set(key, draft);
+      } else if (draft.signature !== signature) {
+        draft.signature = signature;
         draft.approved = false;
+        draft.confirmed = false;
+        if (draft.edited) draft.stale = true;
+        else draft.text = text;
       }
-      draft.generated = text;
+
       const card = make('article', '');
       card.className = 'logistics-document';
       card.append(make('h3', title));
+      if (warnings.length) {
+        const localNotices = make('ul', '');
+        localNotices.className = 'logistics-document-notices';
+        localNotices.setAttribute('aria-label', 'Avisos · ' + unloading);
+        localNotices.append(...warnings.map((message) => make('li', message)));
+        card.append(localNotices);
+      }
       const output = make(mobile ? 'pre' : 'textarea', draft.text);
-      const approve = make('button', draft.approved ? 'Aprovado' : 'Aprovar');
+      const actions = make('div', '');
+      actions.className = 'logistics-document-actions';
+      const approve = make('button', '');
       const save = make('button', mobile ? 'Descarregar TXT' : 'Descarregar PDF');
       const share = make('a', 'Preparar email');
       const attachment = make('p', 'Descarregue o TXT e anexe-o ao email.');
+      const confirm = make('button', 'Confirmar conferência dos avisos');
       const reconcile = make('button', 'Conferi o texto com as guias atualizadas');
-      reconcile.hidden = !draft.stale || mobile;
+      confirm.addEventListener('click', () => {
+        if (!confirm.hidden && window.confirm('Confirma que verificou os avisos nas guias desta descarga e corrigiu o texto?')) {
+          draft.confirmed = true;
+          controls();
+        }
+      });
       reconcile.addEventListener('click', () => {
-        if (window.confirm('Confirma que o texto editado contempla todas as guias desta descarga?')) {
+        if (!reconcile.hidden && window.confirm('Confirma que o texto editado contempla todas as guias desta descarga?')) {
           draft.stale = false;
-          reconcile.hidden = true;
           controls();
         }
       });
       if (!mobile) {
+        approve.className = confirm.className = reconcile.className = 'outline';
+        save.className = 'primary';
         output.value = draft.text;
+        output.spellcheck = false;
         output.setAttribute('aria-label', 'Texto · ' + title);
         output.addEventListener('input', () => {
           draft.text = output.value;
           draft.edited = true;
           draft.approved = false;
-          confirmed = false;
-          confirm.hidden = !warnings.length || Boolean(blocked.length || pending.length || busy);
+          draft.confirmed = false;
+          resizeEditor(output);
           controls();
         });
       }
@@ -98,24 +123,27 @@ export function createLogisticsUI(container, context) {
         approve.textContent = draft.approved ? 'Aprovado' : 'Aprovar';
         const unresolved = /(?:^\? |Destino por confirmar|\[Descrição por confirmar\])/mu.test(draft.text);
         approve.disabled = draft.approved || draft.stale || unresolved || !draft.text.trim() || !result.rows.length
-          || Boolean(pending.length || blocked.length || busy || (warnings.length && (mobile || !confirmed)));
-        save.disabled = !draft.approved;
-        share.hidden = !draft.approved || !mobile;
+          || safetyLock || (warnings.length > 0 && (mobile || !draft.confirmed));
+        confirm.hidden = mobile || !warnings.length || draft.confirmed || safetyLock;
+        reconcile.hidden = mobile || !draft.stale || safetyLock;
+        save.disabled = safetyLock || !draft.approved;
+        share.hidden = save.disabled || !mobile;
         attachment.hidden = share.hidden;
       }
       approve.addEventListener('click', () => {
+        if (approve.disabled) return;
         draft.approved = true;
         controls();
       });
       save.addEventListener('click', async () => {
-        if (!draft.approved) return;
+        if (save.disabled) return;
         const approved = draft.text;
-        if (mobile) return download(approved, fileName(unloading) + '.txt', 'text/plain;charset=utf-8');
+        if (mobile) return download(approved, fileName(unloading, 'txt'), 'text/plain;charset=utf-8');
         try {
           const { packingPDF } = await import('./packing-pdf.mjs');
           const bytes = await packingPDF(title, approved);
           if (draft.approved && draft.text === approved && cards.contains(card)) {
-            download(bytes, fileName(unloading) + '.pdf', 'application/pdf');
+            download(bytes, fileName(unloading, 'pdf'), 'application/pdf');
           }
         } catch {
           status.textContent = 'Não foi possível gerar o PDF. Verifique os caracteres do texto.';
@@ -123,15 +151,16 @@ export function createLogisticsUI(container, context) {
       });
       share.href = 'mailto:mralo@granitrans.pt?subject=' + encodeURIComponent('Packing List — ' + unloading)
         + '&body=' + encodeURIComponent('Bom dia,\r\n\r\nSegue a Packing List em anexo.\r\n\r\nObrigado / Merci');
-      card.append(output, reconcile, approve, save);
+      actions.append(approve, save);
+      card.append(output, reconcile, confirm, actions);
       if (mobile) card.append(share, attachment);
       controls();
       cards.append(card);
+      if (!mobile) resizeEditor(output);
     }
   }
   small.addEventListener('change', render);
   return { render, receive: (entries) => {
-    for (const file of files.keys()) if (!context().guides.includes(file)) files.delete(file);
     for (const { document, files: received } of entries) {
       for (const file of received) files.set(file, document);
     }

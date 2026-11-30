@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from shutil import which
 from subprocess import run
+from tempfile import TemporaryDirectory
 from time import time
 from unicodedata import normalize
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -136,6 +137,18 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         expect(page.locator("#materials, #extraction-review, #apply-review, #continue-manual, #preview, #export")).to_have_count(0)
         expect(page.get_by_text("Acrescentar materiais revistos", exact=True)).to_have_count(0)
 
+    def persisted_download(self, page, button, directory, name):
+        with page.expect_download() as saved:
+            button.click()
+        self.assertEqual(saved.value.suggested_filename, name)
+        self.assertIsNone(saved.value.failure())
+        path = directory / name
+        for _ in range(100):
+            if path.is_file() and path.stat().st_size:
+                return path
+            page.wait_for_timeout(30)
+        self.fail(f"O lançador não guardou {name} na pasta de destino")
+
     def analyze_simulated(self, page, case):
         page.locator("#guides").set_input_files(load_fixture(ROOT, case).file_payload())
         with page.expect_popup() as opened:
@@ -179,7 +192,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
     def test_simulation_preserves_illegible_jpg_quantity(self):
         page, _ = self.open_preview()
         self.analyze_simulated(page, "foto-guia-ilegivel.jpg")
-        expect(page.locator(".logistics-results ul")).to_contain_text("A mancha tapa")
+        expect(page.get_by_role("list", name="Avisos · Paris")).to_contain_text("A mancha tapa")
         expect(page.locator(".logistics-document textarea")).to_have_value(re.compile(r"\? palettes"))
         expect(page.get_by_role("button", name="Aprovar", exact=True).last).to_be_disabled()
 
@@ -209,8 +222,11 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         approve.click()
         expect(download).to_be_enabled()
         editor = first.locator("textarea")
+        expect(editor).to_have_attribute("spellcheck", "false")
+        initial_height = editor.bounding_box()["height"]
         approved_line = "Conferência — ação | ¡Atención! Envío | Œuvre\u202f: déjà."
         editor.fill(editor.input_value() + "\n".join(["", *[approved_line] * 85]))
+        self.assertGreater(editor.bounding_box()["height"], initial_height)
         expect(download).to_be_disabled()
         approve.click()
         with page.expect_download() as saved:
@@ -224,6 +240,72 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
             expected = normalize("NFC", approved_line).replace("\u202f", " ")
             actual = normalize("NFC", extracted).replace("\u202f", " ")
             self.assertEqual(actual.count(expected), 85)
+
+    def test_three_discharges_approve_correct_and_save_independently(self):
+        from tools.private_preview import persist_downloads
+
+        page, _ = self.open_preview()
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        persist_downloads(page, directory)
+        page.on("dialog", lambda dialog: dialog.accept())
+        names = (CASE, "guia-duas-paginas.pdf", "foto-guia-ilegivel.jpg")
+        page.locator("#guides").set_input_files([load_fixture(ROOT, name).file_payload() for name in names])
+        page.locator("#analyze-guides").click()
+        cards = page.locator(".logistics-document")
+        expect(cards).to_have_count(3)
+        negrais, santiago, paris = [cards.filter(has_text=place) for place in (
+            "Descarga em Negrais", "Descarga en Santiago", "Descarga em Paris",
+        )]
+        notices = ".logistics-document-notices"
+        expect(negrais.locator(notices)).to_have_count(0)
+        expect(santiago.locator(notices)).to_have_count(0)
+        expect(paris.locator(notices)).to_contain_text("A mancha tapa")
+        expect(paris.get_by_role("button", name="Aprovar", exact=True)).to_be_disabled()
+
+        saved_paths = []
+        for card, suffix in ((negrais, "em Negrais"), (santiago, "en Santiago")):
+            card.get_by_role("button", name="Aprovar", exact=True).click()
+            saved_paths.append(self.persisted_download(
+                page, card.get_by_role("button", name="Descarregar PDF"), directory,
+                f"PACKING LIST - Descarga {suffix}.pdf",
+            ))
+
+        # Confirming while the quantity is unresolved must still block this discharge.
+        paris.get_by_role("button", name="Confirmar conferência dos avisos").click()
+        expect(paris.get_by_role("button", name="Aprovar", exact=True)).to_be_disabled()
+        editor = paris.locator("textarea")
+        original = editor.input_value()
+        self.assertIn("? palettes", original)
+        editor.fill(original.replace("? palettes", "2 palettes"))
+        expect(paris.get_by_role("button", name="Aprovar", exact=True)).to_be_disabled()
+        for other in (negrais, santiago):
+            expect(other.get_by_role("button", name="Descarregar PDF")).to_be_enabled()
+        paris.get_by_role("button", name="Confirmar conferência dos avisos").click()
+        paris.get_by_role("button", name="Aprovar", exact=True).click()
+        saved_paths.append(self.persisted_download(
+            page, paris.get_by_role("button", name="Descarregar PDF"), directory,
+            "PACKING LIST - Descarga em Paris.pdf",
+        ))
+
+        # A new guide whose discharge is unknown blocks even the prior approved exports.
+        page.locator("#guides").set_input_files(load_fixture(ROOT, CASE).file_payload())
+        expect(page.locator(".logistics-global-notices")).to_contain_text("descarga ainda desconhecida")
+        for card in (negrais, santiago, paris):
+            expect(card.get_by_role("button", name="Descarregar PDF")).to_be_disabled()
+        page.get_by_role("button", name="Remover " + CASE, exact=True).last.click()
+        for card in (negrais, santiago, paris):
+            expect(card.get_by_role("button", name="Descarregar PDF")).to_be_enabled()
+
+        self.context.close()
+        for path, place in zip(saved_paths, ("Negrais", "Santiago", "Paris")):
+            self.assertEqual(path.suffix, ".pdf")
+            self.assertTrue(path.read_bytes().startswith(b"%PDF-"))
+            if which("pdftotext"):
+                text = run(["pdftotext", "-raw", str(path), "-"], check=True, capture_output=True, encoding="utf-8").stdout
+                self.assertIn(place, text)
+                if place == "Paris":
+                    self.assertIn("2 palettes", text)
+                    self.assertNotIn("? palettes", text)
 
     def test_mobile_preserves_french_route_and_blocks_unresolved_source(self):
         page, _ = self.open_preview()
@@ -241,8 +323,12 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         expect(result.get_by_role("link", name="Preparar email")).to_be_hidden()
 
     def test_mobile_approval_prepares_fixed_recipient_email(self):
+        from tools.private_preview import persist_downloads
+
         self.french_success = True
         page, _ = self.open_preview(mode="live", case=CASE)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        persist_downloads(page, directory)
         page.set_viewport_size({"width": 390, "height": 844})
         page.get_by_role("button", name="Paris", exact=True).click()
         page.locator("#guides").set_input_files(self.fixture.file_payload())
@@ -253,6 +339,14 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         expect(email).to_be_hidden()
         result.get_by_role("button", name="Aprovar", exact=True).click()
         expect(email).to_have_attribute("href", re.compile(r"^mailto:mralo@granitrans\.pt\?"))
+        expected = result.locator("pre").text_content()
+        saved = self.persisted_download(
+            page, result.get_by_role("button", name="Descarregar TXT"), directory,
+            "PACKING LIST - Descarga em Paris.txt",
+        )
+        self.context.close()
+        self.assertEqual(saved.suffix, ".txt")
+        self.assertEqual(saved.read_text(encoding="utf-8"), expected)
 
     def test_auth_mode_checks_session_and_blocks_extract_even_from_popup(self):
         page, _ = self.open_preview(mode="auth")
@@ -304,7 +398,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         popup = opened.value
         popup.wait_for_url(WORKER_ORIGIN + "/auth?*")
         expect(page.locator(".logistics-document")).to_have_count(1)
-        expect(page.locator(".logistics-results ul")).to_contain_text("guias por analisar")
+        expect(page.locator(".logistics-global-notices")).to_contain_text("guias por analisar")
         expect(page.locator(".logistics-document").get_by_role("button", name="Aprovar", exact=True)).to_be_disabled()
         uploads = [record for record in self.backend if record[0] == "extract"]
         self.assertEqual(len(uploads), 1)

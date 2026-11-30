@@ -1054,11 +1054,50 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .logistics-document [hidden] { display: none; }
 .logistics-document { display: grid; gap: .85rem; margin-block: 1rem; }
 .logistics-document textarea,
-.logistics-document pre { width: 100%; min-height: 14rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-.logistics-document textarea { min-height: 45vh; }
+.logistics-document pre { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.logistics-document pre { min-height: 14rem; }
 .logistics-document button { justify-self: start; }
+.logistics-document-actions { display: grid; gap: inherit; }
 .logistics-results ul { padding-inline-start: 1.4rem; }
+
 @media (min-width: 861px) {
-  .logistics-mode .workspace { grid-template-columns: minmax(16rem, 1fr) minmax(25rem, 2fr); min-height: 84vh; }
+  .logistics-mode .workspace {
+    grid-template-columns: minmax(16rem, 1fr) minmax(25rem, 2fr);
+    grid-template-rows: auto;
+    grid-template-areas: "editor preview";
+    align-items: start;
+    padding-top: 16px;
+  }
+
+  .logistics-mode .editor {
+    gap: 8px;
+  }
+
+  .logistics-mode .shipment-card {
+    display: block;
+  }
+
+  .logistics-mode .date-section {
+    max-width: 14rem;
+    margin-top: 0;
+  }
+
   .logistics-mode .route-section { display: none; }
+
+  .logistics-document {
+    gap: 8px;
+    margin-block: 12px 0;
+  }
+
+  .logistics-document textarea {
+    min-height: 0;
+    overflow: hidden;
+    resize: none;
+  }
+
+  .logistics-document-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 }

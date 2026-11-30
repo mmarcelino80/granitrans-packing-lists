@@ -12,6 +12,37 @@ Ao executar os ficheiros diretamente a partir de uma cópia local do repositóri
 
 O instalador atua no seu computador. As configurações de GitHub Pages, Cloudflare Access e do Worker continuam a ser administradas pelo processo de publicação aprovado.
 
+## Atualizar uma instalação existente
+
+1. Feche a janela de teste, extraia o novo ZIP e faça duplo clique em [Atualizar Granitrans Teste.cmd](../tools/Atualizar%20Granitrans%20Teste.cmd), na pasta `tools` do novo pacote.
+2. Compare o SHA apresentado com `private-preview-revision.txt`. Aguarde a mensagem de conclusão e faça duplo clique em **Abrir Granitrans Teste.cmd** nessa mesma pasta.
+
+A atualização valida e reutiliza o ambiente Python que já foi instalado. O Git prepara apenas a cópia da revisão pedida, numa pasta própria. Pode voltar a abrir uma revisão anterior pelos ficheiros do pacote respetivo.
+
+Se o ZIP não estiver disponível, pode obter os mesmos ficheiros diretamente do GitHub. Preencha `$sha` com o SHA completo indicado nesta entrega e execute o bloco em PowerShell. A pasta `lancador-<SHA>` contém os dois `.cmd` para voltar a abrir esta revisão.
+
+```powershell
+$sha = '<SHA completo desta entrega>'
+$repo = 'https://github.com/mmarcelino80/granitrans-packing-lists.git'
+$pasta = Join-Path $env:LOCALAPPDATA "GranitransV02Teste\lancador-$sha"
+if ($sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Indique o SHA completo.' }
+if (-not (Test-Path -LiteralPath $pasta)) {
+    git clone --no-checkout --no-tags --single-branch --branch feat/packing-list-v02-openai $repo $pasta
+    if ($LASTEXITCODE -ne 0) { throw 'Falhou a cópia do GitHub.' }
+    git -C $pasta checkout --detach $sha
+    if ($LASTEXITCODE -ne 0) { throw 'Falhou a seleção da revisão.' }
+}
+$head = git -C $pasta rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $head -cne $sha) { throw 'A revisão local não corresponde ao SHA pedido.' }
+$origem = git -C $pasta config --local --get remote.origin.url
+if ($LASTEXITCODE -ne 0 -or $origem -cne $repo) { throw 'A origem do lançador não corresponde ao repositório.' }
+$estado = git -C $pasta status --porcelain=v1 --untracked-files=all
+if ($LASTEXITCODE -ne 0 -or $estado) { throw 'A pasta do lançador tem alterações locais.' }
+& (Join-Path $pasta 'tools\Atualizar Granitrans Teste.cmd')
+if ($LASTEXITCODE -ne 0) { throw 'A atualização não foi concluída.' }
+Invoke-Item -LiteralPath (Join-Path $pasta 'tools')
+```
+
 ## Abrir a janela de teste
 
 Faça duplo clique em [Abrir Granitrans Teste.cmd](../tools/Abrir%20Granitrans%20Teste.cmd) e escolha uma opção no terminal. Mantenha o terminal aberto enquanto usa a janela de teste.
@@ -26,6 +57,8 @@ A janela temporária apresenta a faixa **Granitrans v0.2 — Ambiente de testes*
 
 A opção **Extração real** precisa de uma autorização própria e de um Worker com extração e chave já configuradas. Escrever `EXTRAIR` habilita o envio daquela guia quando selecionar **Analisar guias**. O lançador verifica o formato, o tamanho e o hash do ficheiro selecionado, incluindo os bytes do pedido antes do envio.
 
+Os PDFs e TXT exportados ficam na pasta **Transferências** configurada no Windows. O terminal mostra «Exportação guardada em» com o caminho do ficheiro persistente, por exemplo `PACKING LIST - Descarga em Negrais.pdf`. Se já existir um ficheiro com esse nome, o lançador guarda a nova versão com um sufixo numérico. Os ficheiros guardados continuam disponíveis depois de fechar a janela e o lançador.
+
 ## Plano de aceitação
 
 Experimente primeiro os passos no modo de simulação. Comece com uma expedição vazia e anexe uma das três [guias fictícias incluídas](../tests/fixtures/gpt-6-luna/) em `%LOCALAPPDATA%\GranitransV02Teste\app-<SHA>\tests\fixtures\gpt-6-luna`. Compare os dados linha a linha com o [resultado esperado](../tests/fixtures/gpt-6-luna/expected.json). Registe um resultado por caso e por critério. A simulação valida a interface. A qualidade do modelo é avaliada quando executar o mesmo caso no modo de extração real autorizado.
@@ -37,6 +70,8 @@ Experimente primeiro os passos no modo de simulação. Comece com uma expediçã
 | **3 — guia-duas-paginas.pdf** | Coimbra → Santiago | Confira as duas páginas, os materiais destinados a Paris e Loulé e os totais documentais. O título e o texto de logística são em espanhol. |
 
 No desktop, anexe os três ficheiros na mesma sessão e confira os três resultados independentes. Altere o texto de um resultado aprovado e verifique que a exportação fica bloqueada até voltar a aprovar. Compare o PDF com o texto final. No mobile, selecione Paris antes de analisar o JPG e confirme o aviso e a introdução bilingue.
+
+No mesmo lote, os avisos do JPG bloqueiam apenas Paris. Aprove e descarregue Negrais e Santiago. Depois, confira a guia de Paris, corrija o texto e confirme os avisos nesse resultado antes de o aprovar. Uma guia ainda sem descarga identificada bloqueia a aprovação e a exportação enquanto não for analisada ou retirada da seleção.
 
 No PDF de Santiago, confira «8 caballetes de hierro (PEDIDO; CEPILLAR)». No de Paris, confira a unidade «palette» e o acabamento «Satiné». Confirme que as designações comerciais e os códigos se mantêm. Para testar a paginação, acrescente várias linhas com acentos dos três idiomas, volte a aprovar e verifique a última linha do PDF.
 

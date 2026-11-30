@@ -17,6 +17,7 @@ else:
 
 FILES = (
     "tools/Abrir Granitrans Teste.cmd",
+    "tools/Atualizar Granitrans Teste.cmd",
     "tools/Instalar Granitrans Teste.cmd",
     "tools/private-preview-requirements.txt",
     "tools/private_preview.py",
