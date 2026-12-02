@@ -1,6 +1,14 @@
 # Granitrans — Packing List
 
-Aplicação web para preparar, conferir e exportar packing lists para os armazéns em França. Usa HTML, CSS e JavaScript, com ícones servidos localmente. Requer um navegador moderno.
+Aplicação web para preparar, conferir e exportar packing lists da Granitrans. Usa HTML, CSS e JavaScript, com ícones servidos localmente. Requer um navegador moderno.
+
+## Instalar no Windows
+
+1. Abra a [aplicação publicada](https://mmarcelino80.github.io/granitrans-packing-lists/) no Microsoft Edge.
+2. Selecione o ícone de instalação na barra de endereço ou abra **… → Aplicações → Instalar Granitrans — Packing List**. Confirme **Instalar**.
+3. Na janela de instalação, escolha **Criar atalho no ambiente de trabalho** e **Afixar à barra de tarefas**. Pode também gerir estas opções em `edge://apps`.
+
+O atalho com o camião abre a aplicação numa janela própria. A análise requer ligação à Internet e autenticação no Cloudflare Access. No desktop, confira o documento de cada descarga, aprove-o e descarregue o PDF. Abra o PDF para imprimir.
 
 ## Pré-visualizar
 
@@ -20,7 +28,7 @@ Com o Worker configurado, a aplicação organiza os resultados por local de desc
 
 O Worker valida os campos de carga, descarga e data no esquema da leitura. Atualize o Worker e o frontend como parte da mesma revisão aprovada. O lançador privado usa resultados sintéticos no modo predefinido. [Testar no Windows](docs/testar-v02-windows.md)
 
-## Preparar uma expedição
+## Preparar uma expedição no modo manual local
 
 1. Confirme a data de carregamento. Toque nos destinos pela ordem da rota. Pode retirar um destino e voltar a selecioná-lo para o colocar no fim. Use **Outro destino/armazém** para introduzir os nomes adicionais.
 2. Selecione guias JPG, PNG ou PDF, ou fotografe cada guia com a opção **Fotografar guia**. Pode remover ficheiros antes de exportar. As guias ficam na memória do separador durante a sessão. Se a leitura assistida estiver ativa, pode analisar as guias, rever as sugestões e escolher as linhas que pretende aplicar.
@@ -36,7 +44,7 @@ O botão **Carregar dados fictícios** está disponível numa expedição vazia.
 - `app.mjs` gere a sessão, a revisão, a exportação e a partilha.
 - `packing-list.mjs` contém as regras de rota, validação, agregação e geração de texto.
 - `guides.mjs` verifica os ficheiros selecionados e devolve objetos `File` para a sessão da interface.
-- `worker/` contém o serviço separado para autenticar, limitar e analisar guias com `gpt-6-luna` na Responses API. A configuração inicial em `extraction-config.mjs` deixa a leitura desativada. A edição manual continua disponível.
+- `worker/` contém o serviço separado para autenticar, limitar e analisar guias com `gpt-6-luna` na Responses API. A configuração em `extraction-config.mjs` liga a análise ao Worker apenas na página de produção da Granitrans. As cópias locais mantêm o modo manual.
 
 Para configurar contas, credenciais, custos e primeiros testes, consulte o [manual de ativação da leitura de guias](docs/ativar-extracao.md).
 
@@ -62,4 +70,4 @@ Os ícones são do Bootstrap Icons 1.13.1, com a licença em `assets/bootstrap-i
 
 O cabeçalho usa o logótipo oficial fornecido em `Logotipo GRANITRANS.png`. O ficheiro para desktop exclui o endereço do site. No telemóvel, o cabeçalho usa apenas o recorte do símbolo oficial ao lado do separador e do título.
 
-O ícone fornecido em `icon_GTR_width_800.png` é usado no favicon, no atalho iOS e nos tamanhos 192 × 192 e 512 × 512 do manifesto. O manifesto tem caminhos relativos ao projeto. A opção de adicionar ao ecrã principal depende do navegador e de servir a aplicação num contexto seguro.
+O ícone fornecido em `icon_GTR_width_800.png` é usado no favicon, no atalho iOS e nos tamanhos 192 × 192 e 512 × 512 do manifesto. No GitHub Pages, a identidade, o endereço inicial e o âmbito da aplicação instalada correspondem a `/granitrans-packing-lists/`.

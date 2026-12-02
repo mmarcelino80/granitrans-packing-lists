@@ -1,6 +1,22 @@
 # Ativar a leitura de guias com IA
 
-A aplicação estática continua no GitHub Pages. A leitura de guias é opcional e requer um Cloudflare Worker, Cloudflare Access e um projeto OpenAI API. A configuração entregue mantém a leitura desativada. Os passos seguintes destinam-se a quem administra estas contas.
+A aplicação estática liga ao Worker no endereço de produção do GitHub Pages. A leitura requer Cloudflare Access, um projeto OpenAI API e a extração ativa no Worker. O modelo público de configuração do Worker mantém a extração desativada para instalações novas. Os passos seguintes destinam-se a quem administra estas contas.
+
+## Publicar a v0.2 no Worker Granitrans já existente
+
+Use o PowerShell no computador que já tem a sessão Wrangler, o TOML privado da instalação, Git, Node.js com npm e Python 3.11 ou superior. Antes da atualização, confira no painel OpenAI do projeto Granitrans a chave ativa com permissão **Responses — Write**, o modelo `gpt-6-luna` e o saldo ou a faturação disponível. A primeira análise pertence ao operador.
+
+Na raiz da cópia da **revisão de publicação**, execute o comando abaixo, indicando a localização de `worker\wrangler.local.toml` da instalação existente.
+
+```powershell
+py -3 .\tools\publicar_worker.py -ConfigPath 'C:\caminho\da\instalacao\worker\wrangler.local.toml'
+```
+
+O comando compila o Worker aprovado e confirma a identidade da instalação, a proteção Access e os bindings. Regista a versão que recebe 100% do tráfego em `%LOCALAPPDATA%\Granitrans\Publicacoes\<SHA>.json` antes de carregar o novo código. Verifica a nova versão, os três segredos, a extração ativa, o Durable Object e as quotas 25/50 antes de mudar o tráfego. O ficheiro privado original e a política Access são preservados. Se o Wrangler indicar uma sessão expirada, execute `npx.cmd --yes wrangler@4.168.0 login` e volte ao comando de publicação.
+
+Depois de aparecer **Versão ativa**, abra a página de verificação, autentique-se e confirme «Identidade e sessão verificadas. Nenhuma guia foi enviada.». Registe o UUID apresentado pelo comando. O merge do frontend para `main` inicia a publicação automática do Pages e pode seguir após esta confirmação. [Verificar a sessão do Worker](https://granitrans-packing-list-extraction.mmarcelino-pt.workers.dev/auth)
+
+**Reversão desta publicação.** Se a v0.2 já estiver no Pages, reverta o commit de merge através de um PR de reversão e aguarde o build do Pages. O último frontend v0.1 desta transição é `7064668bfe622c56a7afcd0aa9ad854f2b390002`. Para reverter o Worker, abra **Workers & Pages → granitrans-packing-list-extraction → Deployments**, selecione a versão identificada por `previous` no registo local e confirme a reposição de 100% do tráfego nessa versão. Verifique a sessão em `/auth`. Se a falha ocorrer antes de publicar o frontend, basta reverter o Worker. Se o carregamento for interrompido, consulte o registo local e o histórico de versões antes de repetir.
 
 ## 1. Preparar os acessos
 
@@ -130,16 +146,16 @@ curl.exe -i -X OPTIONS 'https://granitrans-packing-list-extraction.mmarcelino-pt
 
 Um preflight 204 verifica a aprovação CORS. Um `POST` entre sites ainda depende do cookie Access e das definições de privacidade do navegador. A janela autenticada evita essa dependência. [Cookies de autorização Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#allow-third-party-cookies-in-the-browser)
 
-## 6. Ativar a extração numa etapa posterior
+## 6. Ativar a extração em produção
 
-Execute esta etapa quando for aprovada a ligação à API OpenAI. Use o projeto Granitrans, autorizado exclusivamente para `gpt-6-luna`. Confirme a faturação, o saldo e as condições dos créditos associados à subscrição do ChatGPT. A aplicação pode usar a faturação normal da API quando esses créditos terminarem. Guarde a chave no gestor de segredos e forneça-a apenas no pedido interativo do Wrangler. [Projetos da API OpenAI](https://help.openai.com/en/articles/9186755-managing-your-work-in-the-api-platform-with-projects)
+Use o projeto Granitrans, autorizado exclusivamente para `gpt-6-luna`. Confirme a faturação, o saldo e as condições dos créditos associados à subscrição do ChatGPT. A aplicação pode usar a faturação normal da API quando esses créditos terminarem. Preserve os segredos existentes. Numa instalação nova, forneça a chave apenas no pedido interativo do Wrangler. [Projetos da API OpenAI](https://help.openai.com/en/articles/9186755-managing-your-work-in-the-api-platform-with-projects)
 
 ```powershell
 npx.cmd --yes wrangler@4 secret put OPENAI_API_KEY --config worker/wrangler.local.toml
 ```
 
 1. Altere `EXTRACTION_ENABLED` para `"true"` em `worker/wrangler.local.toml` e publique com `npx.cmd --yes wrangler@4 deploy --config worker/wrangler.local.toml`.
-2. No GitHub Pages, defina `extractionWorkerUrl` em `extraction-config.mjs` como `https://granitrans-packing-list-extraction.mmarcelino-pt.workers.dev`. Faça passar essa mudança pelo processo de publicação aprovado.
+2. Depois de confirmar a versão compatível do Worker, publique o frontend aprovado no GitHub Pages. A configuração de produção já aponta ao Worker Granitrans em `https://mmarcelino80.github.io/granitrans-packing-lists/`. Abrir a aplicação não envia guias.
 3. **Primeira leitura.** Com um endereço autorizado, abra o Pages, selecione a rota e teste as [guias fictícias de avaliação](../tests/fixtures/gpt-6-luna/) em JPG, PNG e PDF multipágina. Escolha **Analisar guias**, autorize a sessão e mantenha a janela Access aberta ao regressar à aplicação. Compare cada página, linha, total e aviso com o [resultado esperado](../tests/fixtures/gpt-6-luna/expected.json). Confirme que só as linhas aceites passam para a expedição e que o TXT continua a exigir aprovação. Registe a latência e os tokens usados. Cada guia enviada neste teste usa a API e pode ter custo.
 4. **Falhas e recuperação.** Confirme em computador e telemóvel que cancelar a autenticação mantém a edição manual disponível. Teste o aviso se o navegador bloquear a janela ou a sessão expirar. Teste um ficheiro com tipo inválido ou acima de 10 MiB. Confira a resposta ao limite diário num ambiente de testes com quotas reduzidas, caso precise de a validar.
 
