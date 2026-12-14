@@ -85,9 +85,10 @@ class PublishedAppTests(unittest.TestCase):
         for field in ("scope", "start_url"):
             resolved = page.evaluate("ref => new URL(ref, location.href).href", manifest[field])
             self.assertEqual(resolved, ORIGIN + SCOPE)
-        for size in (192, 512):
+        self.assertEqual(manifest["name"], "Granitrans — Packing List")
+        for size in (16, 24, 32, 48, 192, 512):
             icon = next(i for i in manifest["icons"] if i["sizes"] == f"{size}x{size}")
-            self.assertEqual(icon["src"], f"./assets/icon-{size}.png")
+            self.assertEqual(icon["src"], f"./assets/icon-v03-{size}.png")
             loaded = page.evaluate("""async src => {
                 const image = new Image();
                 image.src = src;
@@ -95,3 +96,37 @@ class PublishedAppTests(unittest.TestCase):
                 return [image.naturalWidth, image.naturalHeight];
             }""", icon["src"])
             self.assertEqual(loaded, [size, size])
+        self.assertEqual(page.evaluate("""() => [...document.querySelectorAll('link[rel=icon]')]
+            .filter(link => matchMedia(link.media).matches).map(link => link.getAttribute('href'))"""),
+            [f"./assets/icon-v03-{size}.png" for size in (16, 24, 32, 48)])
+
+    def test_mobile_keeps_the_existing_manifest_icons_and_upload_form(self):
+        page, _ = self.open_copy()
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.reload()
+        manifest = page.evaluate("""async () =>
+            (await fetch(document.querySelector('link[rel=manifest]').href)).json()""")
+        self.assertEqual([icon["src"] for icon in manifest["icons"]],
+                         ["./assets/icon-192.png", "./assets/icon-512.png"])
+        expect(page.get_by_text("Adicionar fotografias ou ficheiros")).to_be_visible()
+        expect(page.locator("#upload-target kbd")).to_be_hidden()
+        expect(page.locator(".capture-button")).to_be_visible()
+
+    def test_narrow_windows_pwa_keeps_the_desktop_workflow_and_icon(self):
+        page, _ = self.open_copy()
+        page.set_viewport_size({"width": 740, "height": 780})
+        page.add_init_script("""
+            const original = window.matchMedia.bind(window);
+            window.matchMedia = query => query === '(display-mode: standalone)' ? original('all') : original(query);
+            Object.defineProperty(navigator, 'userAgentData', {value: {platform:'Windows'}});
+        """)
+        page.reload()
+        expect(page.locator("#upload-target kbd")).to_be_visible()
+        expect(page.locator(".route-section")).to_be_hidden()
+        expect(page.locator("link[rel=manifest]")).to_have_attribute("href", "./manifest.webmanifest")
+        page.evaluate("""() => {
+            const data = new DataTransfer();
+            data.items.add(new File(['fixture'], 'image.png', {type:'image/png'}));
+            document.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, cancelable:true}));
+        }""")
+        expect(page.locator("#file-list .file-name")).to_have_text("Guia-001.png")

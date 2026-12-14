@@ -23,7 +23,7 @@ FILES = (
     "tools/private_preview.py",
     "tools/private_preview_policy.py",
     "tools/private_preview_revision.py",
-    "docs/testar-v02-windows.md",
+    "docs/testar-v03-windows.md",
     *((FIXTURE_DIRECTORY / name).as_posix() for name in (*FIXTURES, "expected.json")),
 )
 MANIFEST_PATH = "tools/" + MANIFEST

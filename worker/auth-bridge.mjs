@@ -36,9 +36,24 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
   }
 
   statusNode.textContent = 'Sessão confirmada. Mantenha esta janela aberta e volte à aplicação.';
-  window.addEventListener('message', async (event) => {
-    if (event.origin !== target || event.source !== opener || event.data?.nonce !== nonce
-      || event.data?.type !== 'granitrans:extract') return;
+  window.addEventListener('message', async function receive(event) {
+    if (event.origin !== target || event.source !== opener || event.data?.nonce !== nonce) return;
+    if (event.data.type === 'granitrans:confirmed') {
+      statusNode.textContent = 'Identidade e sessão confirmadas. Esta janela fecha automaticamente no fim da análise. Pode voltar à aplicação.';
+      try { opener.focus(); } catch { /* The browser decides whether to move focus. */ }
+      return;
+    }
+    if (event.data.type === 'granitrans:incomplete') {
+      window.removeEventListener('message', receive);
+      statusNode.textContent = 'Não foi possível confirmar a sessão ou concluir a comunicação. Volte à aplicação para verificar a análise.';
+      return;
+    }
+    if (event.data.type === 'granitrans:finish' && !processing && Date.now() < expiresAt) {
+      window.removeEventListener('message', receive);
+      statusNode.textContent = 'Identidade e sessão confirmadas. Pode fechar esta janela e voltar à aplicação.';
+      return;
+    }
+    if (event.data.type !== 'granitrans:extract') return;
     const { requestId, file } = event.data;
     if (typeof requestId !== 'string'
       || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(requestId)
@@ -64,6 +79,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
           'Content-Type': type,
           'X-Guide-Name': encodeURIComponent(file.name),
           'X-Guide-Request': requestId,
+          ...(event.data.desktop === true ? { 'X-Guide-Layout': 'desktop' } : {}),
         },
         body: file,
         credentials: 'same-origin',

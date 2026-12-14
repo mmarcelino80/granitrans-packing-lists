@@ -96,7 +96,15 @@ class PrivatePreviewPolicyTests(unittest.TestCase):
             try:
                 expected.symlink_to(ROOT / FIXTURE_DIRECTORY / JPG)
             except OSError:
-                self.skipTest("Creating symlinks is unavailable on this test account")
+                if os.name != "nt":
+                    self.skipTest("Creating symlinks is unavailable on this test account")
+                # Standard Windows accounts can create a directory junction
+                # even if file symlinks require Developer Mode.
+                import _winapi
+                linked = checkout / "linked"
+                (linked / FIXTURE_DIRECTORY).parent.mkdir(parents=True)
+                _winapi.CreateJunction(str(ROOT / FIXTURE_DIRECTORY), str(linked / FIXTURE_DIRECTORY))
+                checkout = linked
             with self.assertRaisesRegex(FixtureError, "caminho previsto"):
                 load_fixture(checkout, JPG)
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 REPOSITORY = "https://github.com/mmarcelino80/granitrans-packing-lists.git"
-BRANCH = "feat/packing-list-v02-openai"
+BRANCH = "codex/packing-list-v03-desktop"
 MANIFEST = "private-preview-revision.txt"
 TOOLS_DIRECTORY = Path(__file__).resolve().parent
 COMMIT = re.compile(r"[0-9a-f]{40}")

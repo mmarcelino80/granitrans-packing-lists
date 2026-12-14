@@ -132,7 +132,13 @@ class CompiledAuthTests(unittest.TestCase):
                             }};
                             window.bridgeMessage = null;
                             document.getElementById('login').onclick = async () => {{
-                                window.loginHandleType = typeof await client.login();
+                                try {{
+                                    const handle = await client.login({{ desktop: window.desktop === true }});
+                                    window.loginHandleType = typeof handle;
+                                    window.finishSession = () => client.finish(handle);
+                                }} catch (error) {{
+                                    window.loginError = error.message;
+                                }}
                             }};
                             window.addEventListener('message', (event) => {{
                                 if (event.source === window.testPopup && event.origin === {json.dumps(WORKER)}) {{
@@ -204,6 +210,36 @@ class CompiledAuthTests(unittest.TestCase):
             if url.endswith("/session-check"):
                 self.assertEqual(headers.get("origin"), WORKER)
                 self.assertTrue(headers.get("authorization", "").startswith("Bearer "))
+
+        # A desktop session is closed by the application, never by a successful
+        # /auth response alone. A denied /session-check must leave it visible.
+        desktop = context.new_page()
+        desktop.goto(APP + "/")
+        desktop.evaluate("window.desktop = true")
+        with desktop.expect_popup() as opened:
+            desktop.locator("#login").click()
+        verified = opened.value
+        expect(verified.locator("#status")).to_contain_text("fecha automaticamente no fim da análise")
+        desktop.wait_for_function("window.loginHandleType === 'symbol'")
+        self.assertFalse(verified.is_closed())
+        # Deliver the finish message without closing to exercise the browser
+        # fallback. Only the authenticated opener's matching nonce is accepted.
+        desktop.evaluate("""origin => {
+            window.testPopup.postMessage({type: 'granitrans:incomplete', nonce: 'wrong'}, origin);
+            window.testPopup.postMessage({type: 'granitrans:finish', nonce: window.bridgeMessage.nonce}, origin);
+        }""", WORKER)
+        expect(verified.locator("#status")).to_contain_text("Pode fechar esta janela")
+        with verified.expect_event("close"):
+            desktop.evaluate("window.finishSession()")
+        self.assertTrue(verified.is_closed())
+
+        context.route(f"{WORKER}/session-check", lambda route: route.fulfill(status=401, json={"authenticated": False}))
+        with desktop.expect_popup() as opened:
+            desktop.locator("#login").click()
+        denied = opened.value
+        expect(denied.locator("#status")).to_contain_text("Não foi possível confirmar a sessão")
+        desktop.wait_for_function("Boolean(window.loginError)")
+        self.assertFalse(denied.is_closed())
         self.assertFalse(page_errors)
         self.assertFalse(unexpected)
 

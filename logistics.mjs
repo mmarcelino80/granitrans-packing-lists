@@ -1,6 +1,7 @@
 import { buildPackingList, materialTotals } from './packing-list.mjs';
 import { prepareReview, reviewTotals } from './review.mjs';
 import { canonicalLogisticsUnit, translateLogisticsText, translateLogisticsUnit } from './logistics-terms.mjs';
+import { desktopMaterials, desktopTotalsWarnings } from './desktop-materials.mjs';
 
 export const WAREHOUSES = Object.freeze([
   'Negrais', 'Braga', 'Penafiel', 'Coimbra', 'Batalha', 'Loulé', 'Logística',
@@ -17,18 +18,48 @@ export function documentLanguage(unloading) {
   return french.has(unloading) ? 'pt-fr' : unloading === 'Santiago' ? 'es' : 'pt';
 }
 
-const destinations = {
-  pt: (name) => `Para ${name}:`,
-  es: (name) => `Para ${name}:`,
-  'pt-fr': (name) => `Para ${name} / Pour ${name}:`,
-};
-
 export function documentTitle(unloading) {
   return 'PACKING LIST - ' + ({
     pt: `Descarga em ${unloading}`,
     es: `Descarga en ${unloading}`,
     'pt-fr': `Descarga em ${unloading} / Déchargement à ${unloading}`,
   })[documentLanguage(unloading)];
+}
+
+function desktopDocument(rows, language, date) {
+  const dateLabel = { pt: 'Data de carga', es: 'Fecha de carga', 'pt-fr': 'Data de carga / Date de chargement' };
+  const lines = date ? [`${dateLabel[language]}: ${formatDate(date)}`, ''] : [];
+  const origins = new Map();
+  for (const row of rows) {
+    // Missing loading sites must never cause different guides to be combined.
+    const key = row.loadingWarehouse ?? row.guideId;
+    if (!origins.has(key)) origins.set(key, { name: row.loadingWarehouse, stops: new Map() });
+    const { stops } = origins.get(key);
+    if (!stops.has(row.destination)) stops.set(row.destination, []);
+    stops.get(row.destination).push(row);
+  }
+  for (const { name, stops } of origins.values()) {
+    lines.push('De ' + (name?.toUpperCase() ?? '[Local de carga por confirmar]'), '');
+    for (const [destination, group] of stops) {
+      lines.push(language === 'pt-fr' ? `Para ${destination} / Pour ${destination}:` : `Para ${destination}:`);
+      for (const { line } of desktopMaterials(group, language)) {
+        lines.push((language === 'pt-fr' && !line.startsWith('?') ? '-' : '') + line);
+      }
+      lines.push('');
+    }
+  }
+  return { text: lines.join('\n'), originCount: origins.size };
+}
+
+export function desktopReviewIssue(text, originCount) {
+  if (/^\s*-?\? |Destino por confirmar|\[[^\]\n]*por confirmar\]/imu.test(text)) {
+    return 'Corrija os campos por confirmar no texto antes de aprovar.';
+  }
+  const origins = text.split(/^De[ \t]+(?=\S)/imu).slice(1);
+  if (origins.length < originCount || origins.some((section) => !/^Para .+:\s*\n\s*\S/imu.test(section))) {
+    return 'Mantenha uma linha «De ARMAZÉM» por origem, seguida do destino e dos materiais.';
+  }
+  return '';
 }
 
 const standaloneNotes = new Set(['stock', 'encomenda', 'escovar', 'encosto']);
@@ -71,7 +102,9 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
   const groups = new Map();
   const blocked = [];
   for (const guide of documents) {
-    const unload = warehouse(guide.unloadingWarehouse);
+    const disputed = (field) => guide.issues.some((issue) => issue.field === field)
+      || guide.pages[0]?.issues.some((issue) => issue.field === field);
+    const unload = !mobile && disputed('unloadingWarehouse') ? undefined : warehouse(guide.unloadingWarehouse);
     const tag = (message) => `${guide.name}: ${message}`;
     if (!unload || (mobile && (!french.has(unload) || !route.includes(unload)))) {
       blocked.push(tag(!unload ? 'Local de descarga por confirmar.' : 'A descarga não faz parte da rota francesa selecionada.'));
@@ -82,14 +115,19 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
     const { warnings } = group;
     group.guideIds.push(guide.id);
     if (/^\d{4}-\d\d-\d\d$/u.test(guide.loadingDate ?? '')) group.dates.add(guide.loadingDate);
-    if (!warehouse(guide.loadingWarehouse)) warnings.push(tag('Local de carga por confirmar.'));
+    const loadingWarehouse = !mobile && disputed('loadingWarehouse') ? undefined : warehouse(guide.loadingWarehouse);
+    if (!loadingWarehouse) warnings.push(tag('Local de carga por confirmar.'));
     const report = (issues, prefix = '') => warnings.push(...issues.map(({ detail, field }) => tag(prefix + (detail || field))));
     report(guide.issues);
-    const totalsGuide = { ...guide, pages: guide.pages.map((page) => ({
-      ...page, lines: page.lines.map((row) => ({ ...row, destination: warehouse(row.destination) ?? unload })),
-    })) };
-    for (const total of reviewTotals(prepareReview({ documents: [totalsGuide] }, WAREHOUSES)).declared) {
-      if (total.status !== 'match') warnings.push(tag('Um total impresso diverge das quantidades lidas.'));
+    if (mobile) {
+      const totalsGuide = { ...guide, pages: guide.pages.map((page) => ({
+        ...page, lines: page.lines.map((row) => ({ ...row, destination: warehouse(row.destination) ?? unload })),
+      })) };
+      for (const total of reviewTotals(prepareReview({ documents: [totalsGuide] }, WAREHOUSES)).declared) {
+        if (total.status !== 'match') warnings.push(tag('Um total impresso diverge das quantidades lidas.'));
+      }
+    } else {
+      warnings.push(...desktopTotalsWarnings(guide).map(tag));
     }
     let count = 0;
     for (const page of guide.pages) {
@@ -108,7 +146,7 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
           ...row, destination: destination && destination !== 'Logística' ? destination : 'Destino por confirmar',
           quantity: quantity(row.quantity) ? clean(row.quantity) : '?',
           unit: clean(row.unit), description: clean(row.description) || '[Descrição por confirmar]',
-          guideId: guide.id, page: page.page,
+          guideId: guide.id, page: page.page, loadingWarehouse,
         });
       }
     }
@@ -120,30 +158,20 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
     const title = documentTitle(unloading);
     if (dates.size > 1) warnings.push(`${unloading}: datas de carregamento divergentes.`);
     const loadingDate = dates.size === 1 ? [...dates][0] : date;
+    const result = { unloading, title, rows, loadingDate, guideIds: guideIds.sort() };
+    if (!mobile) {
+      return { ...result, ...desktopDocument(rows, language, loadingDate), warnings: [...new Set(warnings)] };
+    }
+
+    // Keep the French mobile TXT workflow and its original totals independent.
     const valid = rows.filter((row) => row.quantity !== '?' && row.unit);
     const materials = [...groupRows(valid, language), ...rows.filter((row) => !valid.includes(row)).map((row) => localizedRow(row, language))];
     const stops = [...new Set(materials.map((row) => row.destination))];
-    const lines = stops.flatMap((destination) => [
-      destinations[language](destination),
-      ...materials.filter((row) => row.destination === destination).map((row) =>
-        `${row.quantity} ${language === 'pt' && canonicalLogisticsUnit(row.unit) === 'Chapa' ? 'ch' : row.unit} ${row.description}${row.notes ? ' (' + row.notes + ')' : ''}`),
-      '',
-    ]);
-    const headingDate = loadingDate ? (language === 'es' ? 'Fecha de carga: ' : 'Data de carga: ') + formatDate(loadingDate) : '';
-    let text = [headingDate, ...lines].filter((line, index) => line || index > 0).join('\n');
-    if (language === 'pt-fr') {
-      const frenchRoute = mobile ? route : [unloading];
-      text = buildPackingList({
-        date: loadingDate, route: frenchRoute, sectionRoute: [...new Set([...frenchRoute, ...stops])], materials,
-      });
-      const unfinished = materials.filter(({ quantity, unit }) => quantity === '?' || !unit);
-      if (!mobile && unfinished.length) {
-        const review = unfinished.map((row) => `${row.quantity} ${row.unit} ${row.description} — ${row.destination}`).join('\n');
-        text = text.replace('Obrigado / Merci', `${review}\n\nObrigado / Merci`);
-      }
-    }
-    if (mobile && !loadingDate) warnings.push(`${unloading}: data de carregamento por confirmar.`);
-    return { unloading, title, text, rows, loadingDate, guideIds: guideIds.sort(), warnings: [...new Set(warnings)] };
+    const text = buildPackingList({
+      date: loadingDate, route, sectionRoute: [...new Set([...route, ...stops])], materials,
+    });
+    if (!loadingDate) warnings.push(`${unloading}: data de carregamento por confirmar.`);
+    return { ...result, text, warnings: [...new Set(warnings)] };
   });
   return { results, blocked };
 }

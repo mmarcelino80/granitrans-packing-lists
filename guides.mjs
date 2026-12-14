@@ -23,3 +23,20 @@ export function collectGuides(files) {
   }
   return { accepted, errors };
 }
+
+// Clipboard files must be read during the paste event. Rewrap their original
+// bytes without a canvas, resampling, or any asynchronous clipboard permission.
+export function clipboardGuides(data, nextNumber) {
+  const files = Array.from(data.files ?? []);
+  if (!files.length) {
+    for (const item of data.items ?? []) {
+      if (item.kind === 'file') files.push(item.getAsFile());
+    }
+  }
+  return files.filter((file) => file?.type.startsWith('image/')).map((file) => {
+    const extension = file.type === 'image/png' ? 'png' : GUIDE_TYPES.jpg.includes(file.type) ? 'jpg' : null;
+    if (!extension || !file.size) return file; // Normal validation reports unsupported or empty files.
+    const number = String(nextNumber()).padStart(3, '0');
+    return new File([file], `Guia-${number}.${extension}`, { type: file.type, lastModified: file.lastModified });
+  });
+}

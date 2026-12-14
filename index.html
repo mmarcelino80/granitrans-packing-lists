@@ -5,11 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="Prepare e reveja a packing list para a expedição.">
+  <meta name="description" content="Logística interna da Granitrans em Portugal, Espanha e França. Prepare e reveja a packing list de cada descarga.">
   <title>Granitrans — Packing List</title>
-  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png" media="(max-width: 860px)">
+  <link rel="icon" type="image/png" sizes="16x16" href="./assets/icon-v03-16.png" media="(min-width: 861px)">
+  <link rel="icon" type="image/png" sizes="24x24" href="./assets/icon-v03-24.png" media="(min-width: 861px)">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/icon-v03-32.png" media="(min-width: 861px)">
+  <link rel="icon" type="image/png" sizes="48x48" href="./assets/icon-v03-48.png" media="(min-width: 861px)">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
-  <link rel="manifest" href="./manifest.webmanifest">
+  <script src="./pwa-manifest.js"></script>
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.mjs"></script>
 </head>
@@ -81,8 +85,9 @@
           <label class="upload-target" id="upload-target">
             <input id="guides" type="file" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" multiple aria-describedby="guides-help">
             <svg class="icon" aria-hidden="true"><use href="./assets/app-icons.svg#images"></use></svg>
-            <span>Adicionar fotografias ou ficheiros</span>
-            <small id="guides-help">JPG, PNG ou PDF</small>
+            <span class="mobile-only">Adicionar fotografias ou ficheiros</span>
+            <span class="desktop-only">Colar imagem da guia — <kbd>Ctrl + V</kbd></span>
+            <small id="guides-help"><span class="desktop-only">Arraste ou selecione ficheiros · </span>JPG, PNG ou PDF</small>
           </label>
           <label class="capture-button outline">
             <input id="camera" type="file" accept="image/jpeg,image/png" capture="environment">

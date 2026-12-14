@@ -1,4 +1,4 @@
-"""Open an isolated Windows Edge session for Granitrans v0.2 acceptance testing."""
+"""Open an isolated Windows Edge session for Granitrans v0.3 acceptance testing."""
 
 import csv
 import json
@@ -26,7 +26,7 @@ else:
 APP_URL = policy.APP_URL
 WORKER_ORIGIN = policy.WORKER_ORIGIN
 SIM_WORKER_ORIGIN = "https://packing-list-simulation.example.test"
-APP_TITLE = "Granitrans v0.2 — Ambiente de testes"
+APP_TITLE = "Granitrans v0.3 — Ambiente de testes"
 MODES = {"simulation": "Simulação", "auth": "Autenticação", "live": "Extração real"}
 NONCE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 SCRIPT = "text/javascript; charset=utf-8"
@@ -34,6 +34,9 @@ APP_FILES = {
     "index.html": "text/html; charset=utf-8",
     "styles.css": "text/css; charset=utf-8",
     "manifest.webmanifest": "application/manifest+json",
+    "manifest-mobile.webmanifest": "application/manifest+json",
+    "pwa-manifest.js": SCRIPT,
+    "desktop-materials.mjs": SCRIPT,
     **dict.fromkeys(
         ["app.mjs", "packing-list.mjs", "extraction-client.mjs", "guides.mjs", "review.mjs",
          "logistics.mjs", "logistics-terms.mjs", "logistics-ui.mjs", "packing-pdf.mjs", "assets/pdf-lib.min.js",
@@ -43,6 +46,7 @@ APP_FILES = {
         [
             "assets/apple-touch-icon.png", "assets/granitrans-logo.png", "assets/granitrans-symbol.png",
             "assets/icon-192.png", "assets/icon-512.png",
+            *(f"assets/icon-v03-{size}.png" for size in (16, 24, 32, 48, 192, 512)),
         ],
         "image/png",
     ),
@@ -75,8 +79,12 @@ button.addEventListener('click', async () => {
   button.disabled = true;
   status.textContent = 'A aguardar a confirmação da sessão…';
   try {
-    await client.login();
+    const desktop = !matchMedia('(max-width: 860px)').matches;
+    const handle = await client.login({ desktop });
     status.textContent = 'Identidade e sessão verificadas. Nenhuma guia foi enviada.';
+    if (desktop) client.finish(handle, () => {
+      status.textContent += ' Pode fechar a janela de autenticação.';
+    });
   } catch {
     status.textContent = 'Não foi possível confirmar a sessão. Volte a tentar.';
   } finally {
