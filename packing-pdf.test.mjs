@@ -101,9 +101,9 @@ test('desktop origin stays with its destination and first material at a page bre
   }
 });
 
-test('one vector checkbox per slab line, including French markers and wrapped rows', async () => {
+test('one vector checkbox per material line, including French markers and wrapped rows', async () => {
   const pdf = await toPDF('PACKING LIST', [
-    'De BRAGA', 'Para Negrais:', '1 ch Pedra', '4 pares de cavaletes', '2 paletes',
+    'Data de carga: 15/12/2026', '', 'De BRAGA', 'Para Negrais:', '1 ch Pedra', '4 pares de cavaletes', '2 paletes',
     '3 chapas de encosto', '-4 ch ' + 'Quartzo '.repeat(40), '5 m² Pedra',
   ].join('\n'));
   const document = await PDFLib.PDFDocument.load(pdf);
@@ -112,5 +112,5 @@ test('one vector checkbox per slab line, including French markers and wrapped ro
     const stream = document.context.lookup(ref, PDFLib.PDFRawStream);
     return Buffer.from(PDFLib.decodePDFRawStream(stream).decode()).toString();
   }).join('\n');
-  assert.equal(commands.match(/0\.9 w\b/gu)?.length, 3);
+  assert.equal(commands.match(/0\.9 w\b/gu)?.length, 6);
 });

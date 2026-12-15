@@ -114,17 +114,16 @@ export async function packingPDF(title, text, { logo, fonts } = {}) {
         previous = following;
       }
     }
-    // One printable box per slab row, in the existing gutter. Leave the
-    // approved text and its wrapping untouched, including French list markers.
-    let checkSlabs = kind === 'material' && /^\s*[-–•]?\s*\d+\s*(?:ch(?:s|apas?)?|tablas?|tranches?)\b/iu.test(lines[0]);
+    // One box per material, even if its description wraps onto another page.
+    let drawBox = kind === 'material';
     for (const line of lines) {
       if (y < MARGIN + reserve) {
         page = pdf.addPage(PAGE_SIZE);
         y = PAGE_SIZE[1] - MARGIN - size - 4;
       }
-      if (checkSlabs) {
-        page.drawRectangle({ x: MARGIN, y: y - 1, width: 10, height: 10, borderWidth: 0.9, borderColor: black });
-        checkSlabs = false;
+      if (drawBox) {
+        page.drawRectangle({ x: MARGIN + 2, y, width: 8, height: 8, borderWidth: 0.9, borderColor: black });
+        drawBox = false;
       }
       if (line.trim()) page.drawText(line, { font, size, x: MARGIN + inset, y, color });
       y -= step;
