@@ -1,4 +1,4 @@
-# Testar a Granitrans v0.3.1 em privado no Windows
+# Testar a Granitrans v0.3.2 em privado no Windows
 
 Comece por **Simulação**. A autenticação pode ser verificada separadamente. A **Extração real** fica reservada para um teste autorizado, com uma única guia fictícia por abertura. Esta preparação não inclui uma extração real.
 
@@ -27,7 +27,7 @@ $repo = 'https://github.com/mmarcelino80/granitrans-packing-lists.git'
 $pasta = Join-Path $env:LOCALAPPDATA "GranitransV02Teste\lancador-$sha"
 if ($sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Indique o SHA completo.' }
 if (-not (Test-Path -LiteralPath $pasta)) {
-    git clone --no-checkout --no-tags --single-branch --branch codex/desktop-v031-parallel-e5d8a73 $repo $pasta
+    git clone --no-checkout --no-tags --single-branch --branch codex/desktop-v032 $repo $pasta
     if ($LASTEXITCODE -ne 0) { throw 'Falhou a cópia do GitHub.' }
     git -C $pasta checkout --detach $sha
     if ($LASTEXITCODE -ne 0) { throw 'Falhou a seleção da revisão.' }
@@ -53,7 +53,7 @@ Faça duplo clique em [Abrir Granitrans Teste.cmd](../tools/Abrir%20Granitrans%2
 | **2 — Autenticação** | Selecione **Verificar autenticação** na faixa de teste. Inicie sessão com um endereço autorizado e o PIN do Cloudflare Access. Confirme a mensagem «Identidade e sessão verificadas. Nenhuma guia foi enviada.». | A janela contacta o Worker e o Access. A extração fica bloqueada. |
 | **3 — Extração real** | Depois de autorização, selecione um caso e escreva `EXTRAIR` no terminal. A janela anexa a guia escolhida. Confirme os destinos fictícios e selecione **Analisar guias**. | A janela permite um único pedido de extração real por abertura. O pedido pode consumir quota e ter custo. |
 
-A janela temporária apresenta a faixa **Granitrans v0.3.1 — Ambiente de testes**, seguida do modo selecionado. O endereço mostrado é `https://mmarcelino80.github.io/granitrans-packing-lists/`. Só nessa sessão do navegador a aplicação vem da cópia local, com a origem HTTPS que o Worker admite. Os pedidos autorizados ao Worker e ao Access seguem para os serviços reais, com TLS e as respetivas políticas de acesso. Use o PIN diretamente na janela Cloudflare.
+A janela temporária apresenta a faixa **Granitrans v0.3.2 — Ambiente de testes**, seguida do modo selecionado. O endereço mostrado é `https://mmarcelino80.github.io/granitrans-packing-lists/`. Só nessa sessão do navegador a aplicação vem da cópia local, com a origem HTTPS que o Worker admite. Os pedidos autorizados ao Worker e ao Access seguem para os serviços reais, com TLS e as respetivas políticas de acesso. Use o PIN diretamente na janela Cloudflare.
 
 O lançador reutiliza a pasta de testes da v0.2 e mantém as revisões isoladas. A simulação aceita apenas os três ficheiros sintéticos com conteúdo idêntico ao original. Uma captura nova pode ser colada e removida na interface, mas terá outro hash e ficará excluída da análise nesse modo.
 
@@ -62,6 +62,8 @@ A opção **Extração real** precisa de uma autorização própria e de um Work
 Os PDFs e TXT exportados ficam na pasta **Transferências** configurada no Windows. O terminal mostra «Exportação guardada em» com o caminho do ficheiro persistente, por exemplo `20261126 - PACKING LIST - Descarga em Negrais.pdf`. Se já existir um ficheiro com esse nome, o lançador guarda a nova versão com um sufixo numérico. Os ficheiros guardados continuam disponíveis depois de fechar a janela e o lançador.
 
 ## Plano de aceitação
+
+Na v0.3.2 use apenas **Simulação** para a revisão. Observe o cronómetro junto a **Analisar guias** e confira a versão no cabeçalho. As três guias do lançador continuam disponíveis. O caso adicional das 16 chapas usa uma resposta sintética em `tests/fixtures/desktop-v032.mjs`. Execute `node --test desktop-routing.test.mjs` para conferir as quantidades e os destinos. O ensaio `test_synthetic_sixteen_slabs_approve_without_edits` usa a interface e verifica o PDF descarregado.
 
 Experimente primeiro os passos no modo de simulação. Comece com uma expedição vazia e anexe uma das três [guias fictícias incluídas](../tests/fixtures/gpt-6-luna/) em `%LOCALAPPDATA%\GranitransV02Teste\app-<SHA>\tests\fixtures\gpt-6-luna`. Compare os dados linha a linha com o [resultado esperado](../tests/fixtures/gpt-6-luna/expected.json). Registe um resultado por caso e por critério. A simulação valida a interface. A qualidade do modelo é avaliada quando executar o mesmo caso no modo de extração real autorizado.
 

@@ -52,7 +52,7 @@ function guideEditor(result, documents, corrections, draft, output, changed) {
     input.setAttribute('aria-label', 'Número da guia · ' + name);
     input.value = numberOf(row);
     if (!validGuideNumber(input.value)) details.open = true;
-    label.append(make('span', (row.loadingWarehouse ?? 'Origem por confirmar') + ' · ' + name), input);
+    label.append(make('span', (row.loadingLabel ?? 'Origem por confirmar') + ' · ' + name), input);
     details.append(label);
     input.addEventListener('input', () => {
       corrections.set(row.guideId, input.value);

@@ -1,8 +1,11 @@
 import ctypes
 import io
+import json
+import re
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from shutil import which
+from subprocess import run
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -14,10 +17,13 @@ from tools.private_preview import (
     APP_FILES,
     APP_SECURITY,
     APP_URL,
+    SIM_WORKER_ORIGIN,
+    configure_preview,
     downloads_directory,
     persist_downloads,
     save_preview_export,
 )
+from tools.private_preview_policy import load_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = "PACKING LIST - Descarga em Paris"
@@ -146,6 +152,54 @@ class PreviewDownloadTests(unittest.TestCase):
         self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
         self.assertIn("Ação Œuvre", txt.read_text(encoding="utf-8"))
         self.assertEqual({file.name for file in self.directory.iterdir()}, {pdf.name, txt.name})
+
+    def test_synthetic_sixteen_slabs_approve_without_edits(self):
+        guide = json.loads(run(
+            ["node", "--input-type=module", "-e",
+             "import { syntheticGuide } from './tests/fixtures/desktop-v032.mjs';"
+             "console.log(JSON.stringify(syntheticGuide()));"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout)
+        fixture = load_fixture(ROOT, "foto-guia-espessura.png")
+        guide.update(id=fixture.spec.sha256, name=fixture.spec.name)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=which("chromium"), proxy={"server": "http://127.0.0.1:1"})
+            context = browser.new_context(offline=True, service_workers="block", accept_downloads=True)
+            configure_preview(context, ROOT, mode="simulation")
+            # Exercise the actual popup, progress display and review controls. Replace only the simulated result.
+            context.route(SIM_WORKER_ORIGIN + "/extract", lambda route: route.fulfill(json={"documents": [guide]}))
+            page = context.new_page()
+            page.goto(APP_URL)
+            page.locator("#guides").set_input_files(fixture.file_payload())
+            page.locator("#analyze-guides").click()
+            expect(page.locator("#analysis-time")).to_be_visible()
+            expect(page.locator("#analysis-time")).to_have_text(re.compile(r"^\d+,\d s$"))
+            expect(page.locator("#analysis-status")).to_contain_text("1 guia analisada")
+            expect(page.locator(".logistics-global-notices li, .logistics-document-notices")).to_have_count(0)
+            card = page.locator(".logistics-document")
+            expect(card).to_have_count(1)
+            text = card.locator("textarea").input_value()
+            counts = [int(n) for n in re.findall(r"^(\d+) ch ", text, re.M)]
+            self.assertEqual((len(counts), sum(counts)), (6, 16))
+            self.assertEqual(re.findall(r"^Para (.+):$", text, re.M), ["Coimbra", "Braga", "Lyon", "Negrais"])
+            self.assertNotRegex(text, r"(?i)por confirmar|lote|quant:|m²")
+            download = card.get_by_role("button", name="Descarregar PDF", exact=True)
+            expect(download).to_be_disabled()
+            card.get_by_role("button", name="Aprovar", exact=True).click()
+            with page.expect_download() as exported:
+                download.click()
+            self.assertEqual(exported.value.suggested_filename, "20261211 - PACKING LIST - Descarga em Negrais.pdf")
+            path = exported.value.path()
+            self.assertTrue(path.read_bytes().startswith(b"%PDF-"))
+            with self.subTest("PDF com o texto aprovado e sem cronómetro"):
+                if not which("pdftotext"):
+                    self.skipTest("A conferência do texto do PDF requer pdftotext (Poppler).")
+                printed = run(["pdftotext", "-raw", str(path), "-"],
+                              capture_output=True, check=True, encoding="utf-8").stdout
+                self.assertEqual(printed.split(), (card.locator("h3").inner_text() + "\n" + text).split())
+                self.assertNotRegex(printed, r"\d+,\d s\b|Tempo total|Média de|s/guia")
+            context.close()
+            browser.close()
 
     def test_paired_approval_date_correction_and_independent_download(self):
         self.bootstrap = """

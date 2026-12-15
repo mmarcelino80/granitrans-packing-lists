@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { desktopMaterials, desktopTotalsWarnings } from './desktop-materials.mjs';
+import { desktopMaterials, desktopTotalsWarnings, normalizeDesktopMaterial } from './desktop-materials.mjs';
 
 const slab = {
   loadingWarehouse: 'Penafiel', destination: 'Negrais',
@@ -43,7 +43,7 @@ test('collapses repeated final client labels, lot lists and quantities without t
 
 test('collapses equivalent designations while preserving the thickness printed in the article', () => {
   const other = { ...slab, thickness: '12 mm', description: slab.description.replace('12MM', '12 mm'), esp: '20' };
-  assert.deepEqual(lines([slab, other]), ['2 ch ' + slab.description]);
+  assert.deepEqual(lines([slab, other]), ['2 ch ' + slab.description + ' (STOCK)']);
   assert.deepEqual(lines([
     { ...slab, description: 'Encosto' }, { ...slab, description: 'CHAPA DE ENCOSTO' },
   ]), ['2 ch de encosto']);
@@ -87,7 +87,7 @@ test('reconciles all measured surfaces separately before eliminating repeated ar
     { ...slab, notes: 'Área: 3,45 m²' },
     { ...slab, notes: '5.10 m²', quantity: '2' },
   ];
-  assert.deepEqual(lines(rows), ['3 ch PEDRA TESTE 002 [XL] 12MM SILK']);
+  assert.deepEqual(lines(rows), ['3 ch PEDRA TESTE 002 [XL] 12MM SILK (STOCK)']);
   assert.deepEqual(desktopTotalsWarnings(guide(rows, [total('3'), total('8,55', 'm2')])), []);
   assert.match(desktopTotalsWarnings(guide(rows, [total('4,55', 'm²')]))[0], /8,55/u);
 });
@@ -128,5 +128,152 @@ test('keeps doubtful client and quantities unresolved in separate lines', () => 
 test('desktop omits supplementary decimal areas and repeated equipment units', () => {
   assert.deepEqual(lines([{ ...slab, quantity: '4', unit: 'par', description: 'PAR DE CAVALETES' }]), ['4 pares de cavaletes']);
   assert.deepEqual(lines([{ ...slab, quantity: '2', unit: 'pal', description: 'PALETES de madeira' }]), ['2 paletes de madeira']);
-  assert.deepEqual(lines([{ ...slab, notes: 'Quant: 5,12; RISCADA' }]), [lines([slab])[0] + ' (RISCADA)']);
+  assert.deepEqual(lines([{ ...slab, notes: 'Quant: 5,12; RISCADA' }]), ['1 ch ' + slab.description + ' (RISCADA)']);
+});
+
+const missingUnit = { field: 'unit', reason: 'missing', detail: 'Unidade em falta.' };
+const article = (description, extra = {}) => ({ quantity: '1', unit: null, description, issues: [missingUnit], ...extra });
+
+test('infers physical units before validation and only clears the resolved issue', () => {
+  for (const [prefix, expected] of [
+    ['Chapa', 'ch'], ['Chapas', 'ch'], ['CH', 'ch'], ['CHS', 'ch'], ['CH.', 'ch'],
+    ['Caixa', 'caixa'], ['Caixas', 'caixa'], ['Peça', 'peça'], ['Peças', 'peça'],
+    ['Ladrilho', 'Ladrilho'], ['Ladrilhos', 'Ladrilho'], ['Placa', 'placa'], ['Placas', 'placa'],
+    ['Unidade', 'unidade'], ['kg', 'kg'], ['metro linear', 'm'], ['m³', 'm³'],
+  ]) {
+    const raw = article(prefix + ' MATERIAL DEMO 001,2 [B01]');
+    const row = normalizeDesktopMaterial(raw);
+    assert.equal(row.unit, expected === 'ch' ? 'Chapa' : expected);
+    assert.equal(row.description, 'MATERIAL DEMO 001,2 [B01]');
+    assert.deepEqual(row.issues, []);
+    assert.equal(raw.unit, null);
+    assert.deepEqual(raw.issues, [missingUnit]);
+    assert.deepEqual(normalizeDesktopMaterial(row), row);
+  }
+  const other = { field: 'finish', reason: 'illegible', detail: 'Acabamento ilegível.' };
+  const resolved = normalizeDesktopMaterial(article('Chapa PEDRA', { issues: [other, missingUnit] }));
+  assert.deepEqual(resolved.issues, [other]);
+  assert.equal(lines([resolved, resolved]).length, 2);
+  for (const row of [
+    article('Chapa PEDRA', { unit: 'caixa' }),
+    article('Chapa PEDRA', { issues: [{ field: 'unit', reason: 'conflicting' }] }),
+    article('PEDRA sem medida'),
+  ]) {
+    assert.equal(normalizeDesktopMaterial(row).issues.filter(({ field }) => field === 'unit').length, 1);
+    assert.match(lines([row])[0], /\[Unidade por confirmar\]/u);
+  }
+});
+
+test('equipment and backing slabs use explicit counts and do not receive automatic STOCK', () => {
+  for (const [description, expected] of [
+    ['Chapa de encosto', '1 ch de encosto'], ['2 CHAPAS DE ENCOSTO', '2 ch de encosto'],
+    ['Palete de madeira', '1 palete de madeira'], ['2 PALETES DE MADEIRA', '2 paletes de madeira'],
+    ['Cavalete de ferro', '1 cavalete de ferro'], ['2 Cavaletes', '2 cavaletes'],
+    ['Par de cavaletes', '1 par de cavaletes'], ['4 PARES DE CAVALETES', '4 pares de cavaletes'],
+    ['3 caixas', '3 caixas'], ['8 cavaletes de ferro', '8 cavaletes de ferro'],
+  ]) {
+    const [row] = desktopMaterials([article(description)]);
+    assert.equal(row.line, expected);
+    assert.ok(row.description);
+    assert.deepEqual(row.issues, []);
+  }
+});
+
+test('normalizes five multi-line articles before grouping, retaining their sources and measured areas', () => {
+  const rows = ['ENCOMENDA', 'Commande', 'Comande', 'PEDIDO', 'encomenda'].map((order, i) => article([
+    i === 1 ? 'CHS  pedra DEMO  002 12 mm SILK' : 'Chapa PEDRA DEMO 002 12mm SILK',
+    order + ' Client DEMO-12',
+    'Quant: 3,0' + i + ', Lote: DEMO-' + i + '.05',
+    'Comp: 3,20 Alt: 1.15 IVA: 23%',
+  ].join('\n'), {
+    lineNumber: i + 1, guideId: i < 3 ? 'synthetic-a' : 'synthetic-b', page: 1, esp: '30',
+    notes: 'ENCOMENDA; cliente DEMO-12', reference: 'DEMO-' + i + '.05',
+  }));
+  const normalized = rows.map(normalizeDesktopMaterial);
+  const totals = [total('5'), total('15,10', 'm²')];
+  for (const input of [rows, normalized]) {
+    const groups = desktopMaterials(input);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].line, '5 ch PEDRA DEMO 002 12mm SILK (cliente DEMO-12; ENCOMENDA)');
+    assert.deepEqual(groups[0].sources.map(({ guideId, lineNumber }) => [guideId, lineNumber]),
+      rows.map(({ guideId, lineNumber }) => [guideId, lineNumber]));
+    assert.deepEqual(desktopTotalsWarnings(guide(input, totals)), []);
+    assert.match(desktopTotalsWarnings(guide(input, [total('15', 'm²')]))[0], /15,1/u);
+  }
+  assert.equal(normalized[0].quantity, '1');
+  assert.equal(normalized[0].client, 'DEMO-12');
+  assert.equal(normalized[0].notes, 'ENCOMENDA');
+  assert.equal(normalized[0].area, '3');
+  assert.equal(lines([normalized[0], { ...normalized[1], unloadingWarehouse: 'Braga' }]).length, 2);
+});
+
+test('retains explicit m² sales and does not manufacture a physical count from Quant', () => {
+  const tile = article('Ladrilho DEMO 12mm Mate', { quantity: '4,18', unit: 'm²', issues: [] });
+  assert.equal(lines([tile])[0], '4,18 m² Ladrilho DEMO 12mm Mate (STOCK)');
+  const unknown = article('Chapa DEMO Quant: 4.18', { quantity: null });
+  assert.match(lines([unknown])[0], /^\? ch DEMO/u);
+  assert.deepEqual(desktopTotalsWarnings(guide([tile], [total('4.18', 'm2')])), []);
+});
+
+test('STOCK is automatic only for ordinary materials with no indicated purpose or customer', () => {
+  for (const code of ['001,2', '002', '003', '004', '[B01]']) {
+    const raw = article('Chapa PEDRA DEMO ' + code + ' Quant: 3.75 Lote: EX-001');
+    assert.deepEqual(lines([raw]), ['1 ch PEDRA DEMO ' + code + ' (STOCK)']);
+    assert.deepEqual(lines([{ ...raw, notes: 'FRANÇA; FRANÇA' }]), ['1 ch PEDRA DEMO ' + code + ' (STOCK; FRANÇA)']);
+    assert.deepEqual(lines([{ ...raw, client: 'DEMO-24' }]), ['1 ch PEDRA DEMO ' + code + ' (cliente DEMO-24)']);
+  }
+  const raw = article('Chapa PEDRA DEMO');
+  const absent = { ...raw, issues: [...raw.issues, { field: 'client', reason: 'missing', detail: 'Cliente não indicado.' }] };
+  assert.deepEqual(normalizeDesktopMaterial(absent).issues, []);
+  assert.deepEqual(lines([absent]), ['1 ch PEDRA DEMO (STOCK)']);
+  for (const problem of [
+    { client: 'ilegível' }, { notes: 'Cliente ?' }, { notes: 'Cliente final' },
+    { client: 'DEMO-A', notes: 'Cliente DEMO-B' }, { ...absent, notes: 'Encomenda' },
+    { issues: [{ field: 'client', reason: 'illegible', detail: 'Código tapado.' }] },
+  ]) {
+    const [row] = desktopMaterials([{ ...raw, ...problem }]);
+    assert.doesNotMatch(row.line, /STOCK/u);
+    assert.match(row.line, /\[Cliente(?: final)? por confirmar\]/u);
+    assert.ok(row.issues.some((issue) => issue.field === 'client'));
+  }
+});
+
+test('order synonyms and client labels follow the physical discharge language', () => {
+  const row = article('Chapa PEDRA DEMO\nComande Client DEMO-14\nOBS: ESCOVAR ANTE DE ENVIAR', {
+    notes: 'Commande; Pedido; ENCOMENDA; ESCOVAR ANTES DE ENVIAR',
+  });
+  assert.deepEqual(lines([row]), ['1 ch PEDRA DEMO (cliente DEMO-14; ENCOMENDA; ESCOVAR ANTES DE ENVIAR)']);
+  assert.deepEqual(lines([row], 'es'), ['1 ch PEDRA DEMO (cliente DEMO-14; PEDIDO; CEPILLAR ANTES DE ENVIAR)']);
+  assert.deepEqual(lines([row], 'pt-fr'), ['1 ch PEDRA DEMO (client DEMO-14; COMMANDE; BROSSER AVANT EXPÉDITION)']);
+  const repair = article('Chapa PEDRA DEMO', { notes: 'Pedido de reparação' });
+  assert.deepEqual(lines([repair]), ['1 ch PEDRA DEMO (Pedido de reparação)']);
+});
+
+test('operational observations survive grouping without an OBS prefix, reversal of intent or implicit stock', () => {
+  const purpose = ['PARA REPARAR', 'PARA RESINAR', 'RISCADA', 'PARTIDA', 'PARA POLIR', 'PARA ESCOVAR',
+    'PARA AMACIAR', 'ESCOVAR ANTES DE ENVIAR', 'NÃO ESCOVAR', 'PARA POLIR E RESINAR'];
+  const rows = purpose.map((note) => article('Chapa PEDRA DEMO', { notes: '(OBS: ' + note + ')' }));
+  rows.push(article('Chapa PEDRA DEMO (OBS: RISCADA)'), article('Chapa PEDRA DEMO'));
+  assert.deepEqual(lines(rows), [
+    ...purpose.map((note) => (note === 'RISCADA' ? '2' : '1') + ' ch PEDRA DEMO (' + note + ')'),
+    '1 ch PEDRA DEMO (STOCK)',
+  ]);
+});
+
+test('only explicit line indices are removed, while model codes, references and commercial names stay distinct', () => {
+  const model = 'PEDRA TESTE STOCK 001,2 [B01]';
+  const rows = ['1. ', 'Linha 2: ', '3) ', ''].map((index, i) => article(index + 'Chapa ' + model + ' Cliente DEMO-001.', {
+    commercialName: i ? model : 'Chapa ' + model, reference: '001',
+  }));
+  assert.deepEqual(lines(rows), ['4 ch ' + model + ' (cliente DEMO-001)']);
+  assert.equal(lines([...rows, { ...rows[0], reference: '002' }]).length, 2);
+  assert.equal(lines([article('Chapa DEMO', { client: 'Sem cliente' })])[0], '1 ch DEMO (STOCK)');
+});
+
+test('conflicting supplementary measurements do not affect physical quantity or silently merge', () => {
+  const raw = article('Chapa DEMO Quant: 3.40', { notes: '4,50 m²' });
+  const row = normalizeDesktopMaterial(raw);
+  assert.equal(row.quantity, '1');
+  assert.ok(row.issues.some((issue) => issue.field === 'area'));
+  assert.equal(lines([row, row]).length, 2);
 });

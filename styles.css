@@ -456,6 +456,19 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   gap: 8px;
 }
 
+#analysis-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline-start: 4px;
+  color: #414953;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#analysis-actions:has(#analysis-timer:not([hidden])) { flex-wrap: nowrap; }
+
 .materials-tools:has(button:not([hidden])) {
   margin-top: 8px;
 }
@@ -719,7 +732,8 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
     scroll-padding-bottom: calc(76px + env(safe-area-inset-bottom));
   }
 
-  .app-version { display: none; }
+  html:not(.desktop-pwa) .app-version,
+  html:not(.desktop-pwa) #analysis-timer { display: none; }
 
   .site-header {
     border-bottom: 1px solid var(--line);

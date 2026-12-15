@@ -1,4 +1,4 @@
-"""Open an isolated Windows Edge session for Granitrans v0.3.1 acceptance testing."""
+"""Open an isolated Windows Edge session for Granitrans v0.3.2 acceptance testing."""
 
 import csv
 import json
@@ -26,7 +26,7 @@ else:
 APP_URL = policy.APP_URL
 WORKER_ORIGIN = policy.WORKER_ORIGIN
 SIM_WORKER_ORIGIN = "https://packing-list-simulation.example.test"
-APP_TITLE = "Granitrans v0.3.1 — Ambiente de testes"
+APP_TITLE = "Granitrans v0.3.2 — Ambiente de testes"
 MODES = {"simulation": "Simulação", "auth": "Autenticação", "live": "Extração real"}
 NONCE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 SCRIPT = "text/javascript; charset=utf-8"
@@ -37,6 +37,8 @@ APP_FILES = {
     "manifest-mobile.webmanifest": "application/manifest+json",
     "pwa-manifest.js": SCRIPT,
     "desktop-materials.mjs": SCRIPT,
+    "desktop-destinations.mjs": SCRIPT,
+    "worker/warehouses.mjs": SCRIPT,
     **dict.fromkeys(
         ["app.mjs", "packing-list.mjs", "extraction-client.mjs", "guides.mjs", "review.mjs",
          "logistics.mjs", "logistics-terms.mjs", "logistics-ui.mjs", "packing-pdf.mjs", "assets/pdf-lib.min.js",

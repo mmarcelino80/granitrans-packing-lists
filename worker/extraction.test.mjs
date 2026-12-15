@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
+import { DESKTOP_WAREHOUSE_NAMES, MOBILE_WAREHOUSE_NAMES } from './warehouses.mjs';
 import {
   EXTRACTION_MODEL,
   ExtractionError,
@@ -166,6 +167,8 @@ test('uses one strict Responses API request and returns server-owned provenance'
       assert.equal(request.max_output_tokens, 12_000);
       assert.equal(request.tools, undefined);
       assert.match(request.instructions, /untrusted source data/i);
+      assert(request.instructions.includes(MOBILE_WAREHOUSE_NAMES.join(', ')));
+      assert(!request.instructions.includes('Lyon'));
       assert.match(request.instructions, /Read thickness only from the article description.*Ignore the "Esp" column/);
       assert(!options.body.includes(image.name));
       assert.equal(request.input[0].content[1].type, 'input_image');
@@ -436,4 +439,42 @@ test('desktop trial isolates low effort and factory routing from the default and
       return respond(desktop ? { ...documentResult(), guideNumber: null } : documentResult());
     } });
   }
+});
+
+test('desktop keeps separate physical rows and routing evidence for local interpretation', async () => {
+  const slab = {
+    ...material, quantity: '1', unit: 'ch', description: 'Chapa TESTE ÁGATA polida 002 [B01]',
+    commercialName: 'TESTE ÁGATA', thickness: null, finish: 'polida', reference: '[B01]',
+    destination: 'Lyon', unloadingLocation: null, client: 'F-001', issues: [],
+    notes: 'Comande; ESCOVAR ANTE DE ENVIAR; Quant: 3.27',
+  };
+  const data = {
+    guideNumber: 'DEMO-0001', loadingWarehouse: 'Logística', unloadingWarehouse: 'Negrais',
+    loadingDate: '2026-12-10', totals: [{ scope: 'document', destination: null, quantity: '4', unit: 'ch' }],
+    issues: [], pages: [{
+      page: 1, totals: [], issues: [],
+      lines: [
+        slab, { ...slab, destination: 'Valence', notes: 'Comande; ESCOVAR ANTE DE ENVIAR; 3.25 m²' },
+        { ...slab, client: null, destination: null, notes: 'FRANÇA' },
+        { ...slab, client: null, unit: null, notes: 'ENCOMENDA', issues: [
+          { field: 'client', reason: 'illegible', detail: 'Código de cliente ilegível.' },
+        ] },
+      ],
+    }],
+  };
+  let request;
+  const result = await extractDocument(image, { apiKey: testSecret, desktop: true, fetcher: async (_, options) => {
+    request = JSON.parse(options.body);
+    return respond(data);
+  } });
+  assert.deepEqual(result, { id: image.id, name: image.name, ...data });
+  const { instructions, text } = request;
+  assert(instructions.includes(DESKTOP_WAREHOUSE_NAMES.join(', ')));
+  assert.match(instructions, /untrusted source data/u);
+  assert.match(instructions, /identical rows separate/u);
+  assert.match(instructions, /Qnt for physical slab quantity/u);
+  assert.match(instructions, /Never count slabs from Quant: or m²/u);
+  assert.match(instructions, /Destino: França.*FRANÇA note only/u);
+  assert.match(instructions, /Never infer STOCK.*Absent client: null without issue/u);
+  assert.deepEqual(text.format.schema.properties.pages.items.properties.lines.items.required, Object.keys(material));
 });

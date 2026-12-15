@@ -1,16 +1,17 @@
 import { buildPackingList, materialTotals } from './packing-list.mjs';
 import { prepareReview, reviewTotals } from './review.mjs';
 import { canonicalLogisticsUnit, translateLogisticsText, translateLogisticsUnit } from './logistics-terms.mjs';
-import { desktopMaterials, desktopTotalsWarnings } from './desktop-materials.mjs';
+import { desktopMaterials, desktopTotalsWarnings, normalizeDesktopMaterial } from './desktop-materials.mjs';
+import { desktopDestination } from './desktop-destinations.mjs';
+import {
+  combinedLabel, FRENCH_WAREHOUSES, MOBILE_WAREHOUSE_NAMES, warehouse, warehouseInfo, WAREHOUSES,
+} from './worker/warehouses.mjs';
 
-export const WAREHOUSES = Object.freeze([
-  'Negrais', 'Braga', 'Penafiel', 'Coimbra', 'Batalha', 'Loulé', 'Logística',
-  'Santiago', 'Paris', 'Thionville', 'Valence',
-]);
-const french = new Set(['Paris', 'Thionville', 'Valence']);
+export { WAREHOUSES };
+const french = new Set(FRENCH_WAREHOUSES);
 const clean = (value) => value?.trim().replace(/\s+/gu, ' ') ?? '';
 const normalized = (value) => clean(value).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-const warehouse = (value) => WAREHOUSES.find((place) => normalized(place) === normalized(value));
+const mobileWarehouse = (value) => MOBILE_WAREHOUSE_NAMES.find((place) => normalized(place) === normalized(value));
 const quantity = (value) => /^\d+(?:[,.]\d+)?$/u.test(clean(value)) && Number(clean(value).replace(',', '.')) > 0;
 const formatDate = (date) => date?.split('-').reverse().join('/');
 
@@ -48,7 +49,7 @@ export function desktopGuideSuffix(numbers, language = 'pt') {
 }
 
 export function documentLanguage(unloading) {
-  return french.has(unloading) ? 'pt-fr' : unloading === 'Santiago' ? 'es' : 'pt';
+  return warehouseInfo(unloading)?.language ?? 'pt';
 }
 
 export function documentTitle(unloading) {
@@ -66,7 +67,9 @@ function desktopDocument(rows, language, date) {
   for (const row of rows) {
     // Missing loading sites must never cause different guides to be combined.
     const key = row.loadingWarehouse ?? row.guideId;
-    if (!groups.has(key)) groups.set(key, { name: row.loadingWarehouse, numbers: new Set(), stops: new Map() });
+    if (!groups.has(key)) groups.set(key, { name: undefined, numbers: new Set(), stops: new Map() });
+    const origin = groups.get(key);
+    origin.name = combinedLabel(origin.name, row.loadingLabel);
     const { stops, numbers } = groups.get(key);
     // Collect before grouping by destination or material to preserve attachment order.
     numbers.add(row.guideNumber);
@@ -74,19 +77,23 @@ function desktopDocument(rows, language, date) {
     stops.get(row.destination).push(row);
   }
   const origins = [];
+  const materials = [];
   for (const { name, stops, numbers } of groups.values()) {
     origins.push({ name, guideNumbers: [...numbers].filter(validGuideNumber) });
     const origin = name?.toUpperCase() ?? '[Local de carga por confirmar]';
     lines.push('De ' + origin + ' ' + desktopGuideSuffix([...numbers], language), '');
-    for (const [destination, group] of stops) {
+    for (const [id, group] of stops) {
+      const destination = group.reduce((name, row) => combinedLabel(name, row.destinationLabel), undefined) ?? id;
       lines.push(language === 'pt-fr' ? `Para ${destination} / Pour ${destination}:` : `Para ${destination}:`);
-      for (const { line } of desktopMaterials(group, language)) {
+      for (const material of desktopMaterials(group, language)) {
+        const { line } = material;
+        materials.push(material);
         lines.push((language === 'pt-fr' && !line.startsWith('?') ? '-' : '') + line);
       }
       lines.push('');
     }
   }
-  return { text: lines.join('\n'), origins, originCount: origins.length };
+  return { text: lines.join('\n'), origins, originCount: origins.length, materials };
 }
 
 export function desktopReviewIssue(text, originCount) {
@@ -140,7 +147,10 @@ export function desktopPDFExport({ results }, getDraft) {
     return pending;
   }
   const prefix = dates[0].replaceAll('-', '') + ' - PACKING LIST - Descarga ';
-  const location = (places[0] === 'Santiago' ? 'en ' : 'em ') + places.join(' e ');
+  // Keep the slash in the document. Windows does not allow it in a filename.
+  const labels = results.map(({ unloading, unloadingLabel }) =>
+    warehouse(unloadingLabel) === unloading ? warehouseInfo(unloadingLabel).label : unloading);
+  const location = (places[0] === 'Santiago' ? 'en ' : 'em ') + labels.join(' e ').replaceAll(' / ', ' - ');
   return { ready: true, fileName: prefix + location + '.pdf', issue: '' };
 }
 
@@ -185,13 +195,43 @@ function disputedField(guide, field) {
   return disputed(guide) || guide.pages.some((page) => disputed(page) || page.lines.some(disputed));
 }
 
+// Resolve the exact same physical rows for totals, warning generation and printing.
+// Keep the original reading in memory for tracing a group back to its source.
+function normalizeGuide(guide, unloading) {
+  function totals(items) {
+    return items.map((item) => {
+      if (item.scope !== 'destination') return item;
+      const destination = normalized(item.destination) === 'franca' ? unloading.id : warehouse(item.destination);
+      return { ...item, destination };
+    });
+  }
+  return {
+    ...guide, unloadingWarehouse: unloading.id, totals: totals(guide.totals),
+    pages: guide.pages.map((page) => ({
+      ...page, totals: totals(page.totals),
+      lines: page.lines.map((source, index) => {
+        const row = normalizeDesktopMaterial(desktopDestination(source, unloading));
+        return { ...row, original: source, lineNumber: index + 1, unloadingWarehouse: unloading.id };
+      }),
+    })),
+  };
+}
+
 export function organizeGuides(documents, { mobile = false, route = [], date = '', desktopDate = '' } = {}) {
   const groups = new Map();
   const blocked = [];
-  for (const guide of documents) {
+  const sourceIds = new Set();
+  for (const original of documents) {
+    // IDs are content fingerprints. A repeated article within a document is
+    // always counted. A repeated upload of the same bytes is counted once.
+    if (!mobile && original.id && sourceIds.has(original.id)) continue;
+    sourceIds.add(original.id);
+    let guide = original;
     const disputed = (field) => guide.issues.some((issue) => issue.field === field)
       || guide.pages[0]?.issues.some((issue) => issue.field === field);
-    const unload = !mobile && disputed('unloadingWarehouse') ? undefined : warehouse(guide.unloadingWarehouse);
+    const unloading = warehouseInfo(guide.unloadingWarehouse);
+    const unload = mobile ? mobileWarehouse(guide.unloadingWarehouse)
+      : disputed('unloadingWarehouse') ? undefined : unloading?.id;
     const tag = (message) => `${guide.name}: ${message}`;
     if (!unload || (mobile && (!french.has(unload) || !route.includes(unload)))) {
       blocked.push(tag(!unload ? 'Local de descarga por confirmar.' : 'A descarga não faz parte da rota francesa selecionada.'));
@@ -199,6 +239,10 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
     }
     if (!groups.has(unload)) groups.set(unload, { unloading: unload, rows: [], dates: new Set(), warnings: [], guideIds: [] });
     const group = groups.get(unload);
+    if (!mobile) {
+      group.unloadingLabel = combinedLabel(group.unloadingLabel, unloading.label);
+      guide = normalizeGuide(original, unloading);
+    }
     const { warnings } = group;
     group.guideIds.push(guide.id);
     let guideNumber = null;
@@ -211,7 +255,9 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
       if (!sourceDate) warnings.push(tag('Data de carga por confirmar.'));
       group.dates.add(sourceDate);
     }
-    const loadingWarehouse = !mobile && disputed('loadingWarehouse') ? undefined : warehouse(guide.loadingWarehouse);
+    const loadingWarehouse = mobile ? mobileWarehouse(guide.loadingWarehouse)
+      : disputed('loadingWarehouse') ? undefined : warehouse(guide.loadingWarehouse);
+    const loadingLabel = loadingWarehouse && warehouseInfo(guide.loadingWarehouse).label;
     if (!loadingWarehouse) warnings.push(tag('Local de carga por confirmar.'));
     const report = (issues, prefix = '') => warnings.push(...issues
       .filter(({ field }) => field !== 'guideNumber' && (mobile || field !== 'loadingDate'))
@@ -219,9 +265,9 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
     report(guide.issues);
     if (mobile) {
       const totalsGuide = { ...guide, pages: guide.pages.map((page) => ({
-        ...page, lines: page.lines.map((row) => ({ ...row, destination: warehouse(row.destination) ?? unload })),
+        ...page, lines: page.lines.map((row) => ({ ...row, destination: mobileWarehouse(row.destination) ?? unload })),
       })) };
-      for (const total of reviewTotals(prepareReview({ documents: [totalsGuide] }, WAREHOUSES)).declared) {
+      for (const total of reviewTotals(prepareReview({ documents: [totalsGuide] }, MOBILE_WAREHOUSE_NAMES)).declared) {
         if (total.status !== 'match') warnings.push(tag('Um total impresso diverge das quantidades lidas.'));
       }
     } else {
@@ -233,37 +279,49 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
       report(page.issues, prefix);
       for (const row of page.lines) {
         count++;
-        report(row.issues, prefix);
+        const location = mobile ? prefix : prefix + 'linha ' + row.lineNumber + ' — ';
+        report(row.issues, location);
         const uncertain = row.issues.some(({ field }) => field === 'destination');
-        const destination = uncertain ? undefined : row.destination ? warehouse(row.destination) : unload;
+        const destination = mobile
+          ? uncertain ? undefined : row.destination ? mobileWarehouse(row.destination) : unload
+          : row.destination;
         const resolved = destination && (!mobile || destination !== 'Logística');
         if (!resolved && (mobile || !row.issues.some(({ field, detail }) => field === 'destination' && detail))) {
-          warnings.push(tag(prefix + 'Destino final por confirmar.'));
+          warnings.push(tag(location + 'Destino final por confirmar.'));
         }
         if (!quantity(row.quantity) || !clean(row.unit) || !clean(row.description)) {
-          warnings.push(tag(prefix + 'Quantidade, unidade ou descrição por confirmar.'));
+          if (mobile) warnings.push(tag(prefix + 'Quantidade, unidade ou descrição por confirmar.'));
+          else {
+            for (const [field, missing, message] of [
+              ['quantity', !quantity(row.quantity), 'Quantidade por confirmar.'],
+              ['unit', !clean(row.unit), 'Unidade por confirmar.'],
+              ['description', !clean(row.description), 'Descrição por confirmar.'],
+            ]) {
+              if (missing && !row.issues.some((issue) => issue.field === field)) warnings.push(tag(location + message));
+            }
+          }
         }
         group.rows.push({
           ...row, destination: resolved ? destination : 'Destino por confirmar',
           quantity: quantity(row.quantity) ? clean(row.quantity) : '?',
           unit: clean(row.unit), description: clean(row.description) || '[Descrição por confirmar]',
-          guideId: guide.id, page: page.page, loadingWarehouse, ...(!mobile && { guideNumber }),
+          guideId: guide.id, page: page.page, loadingWarehouse, ...(!mobile && { guideNumber, loadingLabel }),
         });
       }
     }
     if (!count) warnings.push(tag('Nenhum material identificado.'));
   }
 
-  const results = [...groups.values()].map(({ unloading, rows, dates, warnings, guideIds }) => {
+  const results = [...groups.values()].map(({ unloading, unloadingLabel, rows, dates, warnings, guideIds }) => {
     const language = documentLanguage(unloading);
-    const title = documentTitle(unloading);
+    const title = documentTitle(unloadingLabel ?? unloading);
     const missingDate = dates.delete('');
     if (dates.size > 1) warnings.push(`${unloading}: datas de carregamento divergentes.`);
     const fallback = mobile ? date : validDate(desktopDate) ? desktopDate : '';
     const loadingDate = !missingDate && dates.size === 1 ? [...dates][0] : fallback;
     const result = { unloading, title, rows, loadingDate, guideIds: guideIds.sort() };
     if (!mobile) {
-      return { ...result, ...desktopDocument(rows, language, loadingDate), warnings: [...new Set(warnings)] };
+      return { ...result, unloadingLabel, ...desktopDocument(rows, language, loadingDate), warnings: [...new Set(warnings)] };
     }
 
     // Keep the French mobile TXT workflow and its original totals independent.
