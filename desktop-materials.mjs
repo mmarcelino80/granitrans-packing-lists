@@ -7,6 +7,7 @@ const stopKey = (value) => key(value).normalize('NFD').replace(/\p{M}/gu, '');
 const measurementKey = (value) => key(value).replace(/(\d)\s+(mm|cm)\b/gu, '$1$2');
 const escape = (value) => value.replace(/[.*+?^{}()|[\]\\$]/gu, '\\$&');
 const unitOf = (unit) => canonicalLogisticsUnit(clean(unit)
+  .replace(/^par(?:es)?$/iu, 'par').replace(/^pal$/iu, 'Palete')
   .replace(/^\?+$/u, '').replace(/\.$/u, '').replace(/^chs$/iu, 'ch').replace(/^m\s*\^?[²2]$/iu, 'm²'));
 const amount = (quantity) => materialTotals([{ unit: 'un', quantity }])[0]?.quantity;
 const slabCount = /(?<![\p{L}\d.,])(\d+(?:[,.]\d+)?)\s*ch(?:s|apas?)?\b\.?/giu;
@@ -78,7 +79,7 @@ function prepare(row) {
         (match, count, label) => unitOf(label) === unit && amount(count) === quantity ? ' ' : match);
     }
     value = value.replace(/\b(?:quant(?:idade)?|qtd)\b\.?\s*[:=]?\s*(\d+(?:[.,]\d+)?|(?=[;|)]|$))/giu,
-      (match, count) => !count || amount(count) === quantity ? ' ' : match);
+      (match, count) => !count || amount(count) === quantity || (unit === 'Chapa' && /[.,]/u.test(count)) ? ' ' : match);
     if (destination) value = value.replace(repeatedStop, ' ');
     return tidy(value);
   }
@@ -100,6 +101,9 @@ function prepare(row) {
   if (mentioned) description = description.replace(mentioned, ' ');
   description = tidy(description).replace(/^\?+$/u, '');
   if (unit === 'Chapa') description = description.replace(slabName, '');
+  if (unit === 'par') description = description.replace(/^par(?:es)?\s+(?=de\s)/iu, '')
+    .replace(/^de cavaletes?\b/iu, 'de cavaletes');
+  if (unit === 'Palete') description = description.replace(/^paletes?\s+(?=de\s)/iu, '');
   const notes = new Map();
   for (let note of observations) {
     note = tidy(note).replace(/^\(([^()]*)\)$/u, '$1');
@@ -129,6 +133,8 @@ function formatLine(row, language, originalUnit) {
   const translate = (text) => translateLogisticsText(text, language, row);
   const sourceUnit = quantity === '?' && unit === unitOf(originalUnit) ? clean(originalUnit) : unit;
   const displayedUnit = unit === 'Chapa' ? 'ch'
+    : unit === 'Palete' && language === 'pt' && /^de /iu.test(description) ? (quantity === '1' ? 'palete' : 'paletes')
+    : unit === 'par' ? ({ pt: ['par', 'pares'], es: ['par', 'pares'], 'pt-fr': ['paire', 'paires'] })[language][quantity === '1' ? 0 : 1]
     : translateLogisticsUnit(sourceUnit, quantity, language) || '[Unidade por confirmar]';
   const designation = backing ? ({ pt: 'de encosto', es: 'de copete', 'pt-fr': 'de crédence' })[language] : translate(description);
   const clients = labels.map((label) => language === 'pt-fr'

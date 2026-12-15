@@ -375,3 +375,16 @@ test('rejects malformed API JSON and non-JSON content without exposing them', as
     );
   }
 });
+
+test('desktop trial isolates low effort and factory routing from the default and mobile', async () => {
+  for (const [desktop, trialEffort, expected] of [[true, 'low', 'low'], [true, undefined, 'medium'], [false, 'low', 'medium']]) {
+    await extractDocument(image, { apiKey: testSecret, desktop, trialEffort, fetcher: async (_, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.reasoning.effort, expected);
+      assert.equal(body.instructions.includes('separate factory warehouse'), desktop);
+      assert.equal(body.instructions.includes('not a row destination'), !desktop);
+      assert.equal(body.store, false);
+      return respond(documentResult());
+    } });
+  }
+});

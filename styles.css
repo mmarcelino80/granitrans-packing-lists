@@ -110,6 +110,14 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   padding: 8px clamp(24px, 3.3vw, 52px);
 }
 
+.app-version {
+  margin-left: auto;
+  text-align: right;
+  font-size: 12px;
+  color: #606872;
+  font-variant-numeric: tabular-nums;
+}
+
 .brand-logo {
   display: block;
   flex: none;
@@ -710,6 +718,8 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   html {
     scroll-padding-bottom: calc(76px + env(safe-area-inset-bottom));
   }
+
+  .app-version { display: none; }
 
   .site-header {
     border-bottom: 1px solid var(--line);

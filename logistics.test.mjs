@@ -33,9 +33,9 @@ test('uses discharge fallback only when destination was not explicitly uncertain
     guide('Negrais', [{ ...material, destination: 'Loulé' }, material, { ...material, destination: 'Logística' }]),
     guide(''),
   ]);
-  assert.deepEqual(results[0].rows.map((row) => row.destination), ['Loulé', 'Negrais', 'Destino por confirmar']);
+  assert.deepEqual(results[0].rows.map((row) => row.destination), ['Loulé', 'Negrais', 'Logística']);
   assert.equal(blocked.length, 1);
-  assert.ok(results[0].warnings.some((message) => message.includes('Destino final')));
+  assert.deepEqual(results[0].warnings, []);
 });
 
 test('French route retains separate results and warning scope for each discharge', () => {
@@ -102,4 +102,18 @@ test('a doubtful final customer cannot be approved by acknowledging warnings alo
   assert.ok(desktopReviewIssue(result.text, result.originCount));
   assert.match(result.text, /Date de chargement:.*\n\nDe BRAGA\n\nPara Paris \/ Pour Paris:/);
   assert.equal(desktopReviewIssue(result.text.replace('[Cliente final por confirmar]', 'CLIENT FINAL TEST'), 1), '');
+});
+
+test('desktop accepts factory transfers, repairs and empty notes but retains real uncertainty', () => {
+  const result = organizeGuides([guide('Logística', [
+    { ...material, destination: 'Braga' }, { ...material, notes: null },
+    { ...material, destination: 'LOGISTICA', notes: 'RISCADA' },
+  ])]).results[0];
+  assert.deepEqual(result.warnings, []);
+  assert.match(result.text, /Para Logística:[\s\S]*RISCADA/u);
+  assert.match(result.text, /Para Braga:/u);
+  const issue = { field: 'destination', detail: 'Destino ilegível.' };
+  const failed = organizeGuides([guide('Logística', [{ ...material, issues: [issue] }])]).results[0];
+  assert.equal(failed.warnings.length, 1);
+  assert.match(failed.text, /Destino por confirmar/u);
 });

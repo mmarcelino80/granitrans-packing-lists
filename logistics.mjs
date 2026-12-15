@@ -138,12 +138,15 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
         report(row.issues, prefix);
         const uncertain = row.issues.some(({ field }) => field === 'destination');
         const destination = uncertain ? undefined : row.destination ? warehouse(row.destination) : unload;
-        if (!destination || destination === 'Logística') warnings.push(tag(prefix + 'Destino final por confirmar.'));
+        const resolved = destination && (!mobile || destination !== 'Logística');
+        if (!resolved && (mobile || !row.issues.some(({ field, detail }) => field === 'destination' && detail))) {
+          warnings.push(tag(prefix + 'Destino final por confirmar.'));
+        }
         if (!quantity(row.quantity) || !clean(row.unit) || !clean(row.description)) {
           warnings.push(tag(prefix + 'Quantidade, unidade ou descrição por confirmar.'));
         }
         group.rows.push({
-          ...row, destination: destination && destination !== 'Logística' ? destination : 'Destino por confirmar',
+          ...row, destination: resolved ? destination : 'Destino por confirmar',
           quantity: quantity(row.quantity) ? clean(row.quantity) : '?',
           unit: clean(row.unit), description: clean(row.description) || '[Descrição por confirmar]',
           guideId: guide.id, page: page.page, loadingWarehouse,

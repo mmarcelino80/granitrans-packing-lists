@@ -64,7 +64,7 @@ export function createExtractionClient(workerUrl, page = window) {
   // every guide before it can be closed, including the last reply in a batch.
   function finish(handle, onBlocked) {
     const bridge = session;
-    if (!bridge?.desktop || bridge.handle !== handle || bridge.busy) return;
+    if (!bridge?.desktop || bridge.handle !== handle || bridge.pending.size) return;
     if (!active(bridge) || !bridge.confirmed) return retire(bridge);
     session = null;
     desktopStatus(bridge, 'granitrans:finish');
@@ -126,7 +126,7 @@ export function createExtractionClient(workerUrl, page = window) {
     const popup = page.open(endpoint.href, '_blank', 'popup,width=440,height=575');
     if (!popup) return Promise.reject(new Error('Autorize a abertura da janela de autenticação.'));
 
-    const bridge = { popup, nonce, handle: Symbol(), expiresAt: 0, busy: false, desktop };
+    const bridge = { popup, nonce, handle: Symbol(), expiresAt: 0, pending: new Set(), desktop };
     signingIn = waitForMessage(bridge, {
       duration: LOGIN_TIMEOUT,
       failureMessage: LOGIN_ERROR,
@@ -156,10 +156,9 @@ export function createExtractionClient(workerUrl, page = window) {
       throw new Error(EXPIRED_SESSION);
     }
     if (bridge.handle !== handle) throw new Error(EXPIRED_SESSION);
-    if (bridge.busy) throw new Error('Já existe uma guia em análise nesta sessão.');
+    if (bridge.pending.has(requestId) || bridge.pending.size >= (bridge.desktop ? 3 : 1)) throw new Error('Já existe uma guia em análise nesta sessão.');
 
-    bridge.busy = true;
-    bridge.confirmed = false;
+    bridge.pending.add(requestId);
     let reply;
     try {
       reply = await waitForMessage(bridge, {
@@ -176,14 +175,13 @@ export function createExtractionClient(workerUrl, page = window) {
       retire(bridge);
       throw error;
     } finally {
-      bridge.busy = false;
+      bridge.pending.delete(requestId);
     }
 
     const { status, result } = reply;
     const document = result?.documents?.[0];
     if (status === 200 && Array.isArray(result?.documents) && result.documents.length === 1
       && validDocument(document)) {
-      bridge.confirmed = true;
       return document;
     }
 
@@ -194,7 +192,7 @@ export function createExtractionClient(workerUrl, page = window) {
       && isRecord(result) && typeof result.error === 'string' && result.error.trim();
     // Unknown failures can include Access/network errors. Close only after a
     // valid document or an explicit response from the authenticated endpoint.
-    bridge.confirmed = Boolean(hasApiError && !sessionExpired
+    bridge.confirmed &&= Boolean(hasApiError && !sessionExpired
       && (status < 500 || RETRYABLE_STATUS.get(result.code) === status));
     const error = new Error(sessionExpired ? EXPIRED_SESSION : hasApiError ? result.error : UNKNOWN_RESULT);
     error.alreadyAccepted = Boolean(hasApiError && status === 409 && result.code === 'duplicate_request');
