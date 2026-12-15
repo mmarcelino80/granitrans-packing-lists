@@ -20,11 +20,11 @@ python3 -m http.server 8000
 
 Abra `http://localhost:8000/granitrans-packing-lists/`. Se a cópia local tiver outro nome, use esse nome no endereço. Os caminhos relativos também permitem servir o projeto em `/granitrans-packing-lists/` no GitHub Pages.
 
-Para rever a v0.3.1 numa sessão privada do Edge, consulte o [guia de instalação e testes no Windows](docs/testar-v03-windows.md). O lançador abre em modo de simulação por predefinição.
+Para rever a v0.3.2 numa sessão privada do Edge, consulte o [guia de instalação e testes no Windows](docs/testar-v03-windows.md). O lançador abre em modo de simulação por predefinição.
 
-## Leitura assistida no desktop v0.3.1
+## Leitura assistida no desktop v0.3.2
 
-Consulte o [relatório de implementação, testes e publicação](docs/relatorio-v031-desktop.md).
+Consulte o [relatório de implementação, testes e publicação](docs/relatorio-v032-desktop.md).
 
 1. Capture a guia com **Windows + Shift + S** ou **Print Screen** e cole com **Ctrl + V** na aplicação. Repita para as guias seguintes. Pode também selecionar ou arrastar JPG, PNG e PDF para a zona de carregamento.
 2. Retire os anexos indesejados pelo botão × de cada linha. Só **Analisar guias** inicia o envio. A janela do Cloudflare confirma a sessão e transporta as guias. Fecha no fim da análise confirmada. Se o navegador bloquear o fecho, aguarde a indicação de que já pode fechá-la.
@@ -33,7 +33,9 @@ Consulte o [relatório de implementação, testes e publicação](docs/relatorio
 5. Se a data faltar ou divergir, preencha **Data de carregamento** ou corrija a data no texto de cada descarga em DD/MM/AAAA. A data aprovada determina o prefixo do PDF, por exemplo `20261215 - PACKING LIST - Descarga em Paris.pdf`.
 6. Edite o texto, confira os avisos e aprove cada descarga física. Negrais e Logística têm aprovações separadas e partilham um PDF quando ambas estão presentes e têm a mesma data. No PDF, Logística começa numa página nova depois de Negrais. As restantes descargas são independentes. Uma edição exige nova aprovação da secção alterada. Guias pendentes ou sem descarga identificada suspendem a exportação.
 
-O desktop processa até três pedidos simultâneos e conserva a ordem dos anexos. Quando uma guia falha, mantenha os anexos e volte a analisar para recuperar apenas o que ficou por concluir. As leituras confirmadas continuam disponíveis nesta janela. A aplicação mede o tempo total e os tempos individuais em memória.
+O desktop processa até três pedidos simultâneos e conserva a ordem dos anexos. Quando uma guia falha, mantenha os anexos e volte a analisar para recuperar apenas o que ficou por concluir. As leituras confirmadas continuam disponíveis nesta janela. O cronómetro mede desde o clique até à conferência, incluindo a autenticação. A média divide o tempo total pelas guias novas lidas com sucesso. Os tempos individuais ficam em memória para diagnóstico.
+
+A aplicação reconhece as unidades pela designação, separa as quantidades físicas das áreas suplementares e soma os artigos equivalentes. Lyon e Valence identificam o mesmo armazém. França é uma observação. O destino final passa a ser a descarga física quando não há outro destino indicado nem dúvidas. Confira sempre os artigos, os tratamentos e os avisos com as guias originais.
 
 No telemóvel, mantenha o fluxo da v0.2. Selecione a ordem das descargas francesas, analise as guias e aprove o TXT bilingue antes de preparar o email.
 

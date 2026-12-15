@@ -3,6 +3,7 @@ import asyncio
 import base64
 import http.client
 import json
+import re
 from pathlib import Path
 from shutil import which
 import subprocess
@@ -28,6 +29,9 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         self.base = urlsplit(config["url"])
         self.assertEqual(self.base.hostname, "127.0.0.1")
         self.config = config
+        self.files = [{"name": f["name"], "mimeType": f["type"], "buffer": base64.b64decode(f["base64"])}
+                      for f in config["files"]]
+        self.hold_login = False
         pw = await async_playwright().start()
         self.addAsyncCleanup(pw.stop)
         self.browser = await pw.chromium.launch(
@@ -62,6 +66,8 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
             if name in APP_FILES:
                 return await route.fulfill(content_type=APP_FILES[name], body=(ROOT / name).read_bytes())
         if origin == self.config["worker"] and url.path in ("/auth", "/session-check", "/extract"):
+            if self.hold_login and url.path == "/auth":
+                return await route.fulfill(content_type="text/html", body="<p>Waiting for authentication</p>")
             headers = {key: value for key, value in (await request.all_headers()).items()
                        if key in ("authorization", "origin", "content-type") or key.startswith("x-guide-")}
             path = url.path + ("?" + url.query if url.query else "")
@@ -75,36 +81,73 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         self.unexpected.append(url.path)
         await route.abort()
 
-    async def test_popup_parallel_order_deduplication_progress_and_retry(self):
+    async def open_app(self, width=1280):
         page = await self.context.new_page()
+        await page.set_viewport_size({"width": width, "height": 850})
         await page.goto(self.config["app"] + "/")
+        await expect(page.locator("body")).to_have_class("logistics-mode")
+        await expect(page.locator("#analysis-timer")).to_be_hidden()
         await page.evaluate("""() => {
             window.progress = [];
-            const status = document.querySelector('#analysis-status');
-            new MutationObserver(() => progress.push(status.textContent)).observe(
-              status, {childList:true});
+            window.ticks = [];
+            window.running = new Set();
+            const start = window.setInterval;
+            const clear = window.clearInterval;
+            window.setInterval = (callback, delay, ...args) => {
+              const handle = start(callback, delay, ...args);
+              if (delay === 100) running.add(handle);
+              return handle;
+            };
+            window.clearInterval = handle => { running.delete(handle); clear(handle); };
+            for (const [id, values] of [['analysis-status', progress], ['analysis-time', ticks]]) {
+              const node = document.getElementById(id);
+              new MutationObserver(() => values.push(node.textContent)).observe(node, {childList:true});
+            }
         }""")
-        files = [{"name": f["name"], "mimeType": f["type"], "buffer": base64.b64decode(f["base64"])}
-                 for f in self.config["files"]]
+        return page
+
+    async def measurement(self, page, successes):
+        await expect(page.locator("#analysis-time")).to_have_text(re.compile(r"^\d+,\d s$"))
+        metrics = await page.evaluate("""() => {
+            const [{duration, detail}] = performance.getEntriesByName('granitrans-analysis');
+            return {duration,...detail};
+        }""")
+        self.assertEqual(await page.evaluate("running.size"), 0)
+        elapsed = (await page.locator("#analysis-time").inner_text()).removesuffix(" s")
+        self.assertAlmostEqual(float(elapsed.replace(",", ".")), metrics["duration"] / 1000, delta=0.051)
+        status = await page.locator("#analysis-status").inner_text()
+        self.assertNotIn("Tempo total", status)
+        if successes:
+            average = re.search(r"Média de (\d+,\d) s/guia", status)
+            self.assertIsNotNone(average, status)
+            self.assertAlmostEqual(float(average.group(1).replace(",", ".")),
+                                   metrics["duration"] / (1000 * successes), delta=0.051)
+        else:
+            self.assertNotIn("Média", status)
+        return metrics
+
+    async def test_popup_parallel_order_deduplication_progress_and_retry(self):
+        page = await self.open_app()
+        files = self.files
         await page.locator("#guides").set_input_files([*files, {**files[0], "name": "cópia.pdf"}])
         button = page.locator("#analyze-guides")
 
-        async def analyze():
+        async def analyze(successes):
+            await page.evaluate("ticks.length = progress.length = 0")
             async with page.expect_popup() as opened:
                 await button.click()
             popup = await opened.value
             await expect(button).to_be_enabled(timeout=15000)
-            await expect(page.locator("#analysis-status")).to_contain_text("Tempo total")
+            await expect(page.locator("#analysis-timer svg")).to_be_visible()
+            self.assertEqual(await page.evaluate("ticks[0]"), "00:00,0")
             if not popup.is_closed():
                 await popup.wait_for_event("close", timeout=3000)
             stats = json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])
-            measure = await page.evaluate("""() => {
-                const {duration, detail} = performance.getEntriesByName('granitrans-analysis').at(-1);
-                return {duration,...detail};
-            }""")
-            return stats, measure
+            return stats, await self.measurement(page, successes)
 
-        stats, measure = await analyze()
+        stats, measure = await analyze(4)
+        await expect(page.locator("#analysis-status")).to_contain_text("4 guias concluídas · 1 guia falhada")
+        await expect(page.locator("#analysis-status")).to_contain_text("cópias idênticas")
         self.assertEqual(stats["peak"], 3)
         self.assertEqual(stats["quota"], 5)
         self.assertEqual(stats["active"], 0)
@@ -121,7 +164,10 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator(".logistics-document textarea")).to_have_count(3)
         await expect(page.get_by_role("button", name="Aprovar", exact=True).first).to_be_disabled()
 
-        retried, second = await analyze()
+        retried, second = await analyze(1)
+        await expect(page.locator("#analysis-status")).to_contain_text("1 guia analisada")
+        await expect(page.locator("#analysis-status")).to_contain_text("4 guias reutilizadas")
+        self.assertIn("A analisar guias — 1 de 1 concluída.", await page.evaluate("progress"))
         self.assertEqual(retried["quota"], 6)
         self.assertEqual(len(retried["uploads"]), 6)
         self.assertEqual(retried["started"][-1], 2)
@@ -136,6 +182,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
             "PACKING LIST - Descarga em Paris / Déchargement à Paris",
         ])
         values = await cards.locator("textarea").evaluate_all("els => els.map(el => el.value)")
+        self.assertNotIn("s/guia", "".join(values))
         self.assertIn("De PENAFIEL (Guias GT 001/26, GT 003/26)", values[0])
         self.assertIn("De BRAGA (Guia GT 002/26)", values[0])
         self.assertIn("De BRAGA (Guía GT 004/26)", values[1])
@@ -149,3 +196,82 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         print("Paralelismo sintético", json.dumps({
             "peak": stats["peak"], "completed": stats["completed"], "first": measure, "retry": second,
         }))
+
+    async def test_success_and_cache_only_reanalysis(self):
+        page = await self.open_app(width=861)
+        await expect(page.locator(".app-version")).to_have_text("v0.3.2")
+        await expect(page.locator(".app-version")).to_be_visible()
+        await page.locator("#guides").set_input_files([self.files[0], self.files[2]])
+        button = page.locator("#analyze-guides")
+        await button.click()
+        await expect(button).to_be_enabled(timeout=15000)
+        first = await self.measurement(page, 2)
+        self.assertEqual(len(first["requestMs"]), 2)
+        self.assertIn("A analisar guias — 2 de 2 concluídas.", await page.evaluate("progress"))
+        await expect(page.locator("#analysis-status")).to_contain_text("2 guias analisadas · Média de")
+        final = await page.locator("#analysis-time").inner_text()
+        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        await expect(page.locator("#analysis-time")).to_have_text(final)
+        await button.click()
+        await expect(button).to_be_enabled(timeout=15000)
+        reused = await self.measurement(page, 0)
+        self.assertEqual(reused["requestMs"], [])
+        await expect(page.locator("#analysis-status")).to_have_text("2 guias reutilizadas.")
+        stats = json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])
+        self.assertEqual(stats["quota"], 2)
+        self.assertEqual(self.unexpected, [])
+
+    async def test_cancelled_login_catches_up_after_background_and_stops(self):
+        self.hold_login = True
+        page = await self.open_app(width=861)
+        await page.locator("#guides").set_input_files(self.files[0])
+        button = page.locator("#analyze-guides")
+        async with page.expect_popup() as opened:
+            await button.click()
+        popup = await opened.value
+        await button.dispatch_event("click")
+        await page.wait_for_function("ticks.length >= 2")
+        self.assertEqual(await page.evaluate("running.size"), 1)
+        # Simulate skipped background ticks during authentication without waiting a minute.
+        await page.evaluate("""() => {
+            const now = performance.now.bind(performance);
+            performance.now = () => now() + 62000;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        await expect(page.locator("#analysis-time")).to_have_text(re.compile(r"^01:\d\d,\d$"))
+        timer = await page.locator("#analysis-timer").bounding_box()
+        box = await button.bounding_box()
+        self.assertGreater(timer["x"], box["x"] + box["width"])
+        self.assertAlmostEqual(timer["y"] + timer["height"]/2, box["y"] + box["height"]/2, delta=1)
+        await popup.close()
+        await expect(button).to_be_enabled()
+        measured = await self.measurement(page, 0)
+        self.assertGreaterEqual(measured["loginMs"], 62000)
+        self.assertGreaterEqual(measured["duration"], 62000)
+        self.assertEqual(measured["requestMs"], [])
+        await expect(page.locator("#analysis-status")).to_contain_text("autenticação não foi concluída")
+        self.assertEqual(self.unexpected, [])
+
+    async def test_extraction_error_reports_failure_without_average(self):
+        page = await self.open_app()
+        await page.locator("#guides").set_input_files(self.files[1])
+        await page.locator("#analyze-guides").click()
+        await expect(page.locator("#analyze-guides")).to_be_enabled(timeout=15000)
+        failed = await self.measurement(page, 0)
+        self.assertEqual(len(failed["requestMs"]), 1)
+        await expect(page.locator("#analysis-status")).to_contain_text("1 guia falhada")
+        await expect(page.locator(".logistics-document")).to_have_count(0)
+        self.assertEqual(self.unexpected, [])
+
+    async def test_mobile_does_not_start_the_desktop_timer(self):
+        page = await self.open_app(width=390)
+        await page.locator('[data-destination="Paris"]').click()
+        await page.locator("#guides").set_input_files(self.files[4])
+        await page.locator("#analyze-guides").click()
+        await expect(page.locator("#analyze-guides")).to_be_enabled(timeout=15000)
+        await expect(page.locator(".logistics-document pre")).to_be_visible()
+        await expect(page.locator("#analysis-timer")).to_be_hidden()
+        self.assertEqual(await page.evaluate("ticks.length + running.size"), 0)
+        self.assertEqual(await page.evaluate("performance.getEntriesByName('granitrans-analysis').length"), 0)
+        await expect(page.locator("#analysis-status")).to_have_text("Guias analisadas. Confira a Packing List.")
+        self.assertEqual(self.unexpected, [])

@@ -1,4 +1,6 @@
-export const DEFAULT_DESTINATIONS = Object.freeze(['Paris', 'Thionville', 'Valence']);
+import { FRENCH_WAREHOUSES } from './worker/warehouses.mjs';
+
+export const DEFAULT_DESTINATIONS = FRENCH_WAREHOUSES;
 
 const PORTUGUESE_INTRODUCTION = 'Bom dia,\n\nEnvio o Packing List do camião do dia {{data}}, {{rota}}';
 const FRENCH_INTRODUCTION = 'Bonjour,\n\nJe vous transmets la liste de colisage du camion du {{data}}, {{rota}}';

@@ -618,7 +618,45 @@ function finishAnalysis(message) {
   setMessage(ui['analysis-status'], message);
 }
 
+const seconds = (ms) => (ms / 1000).toFixed(1).replace('.', ',');
+
+function startAnalysisTimer(started) {
+  const display = ui['analysis-time'];
+  function update() {
+    // Background tabs can skip ticks while Access has focus. Always read the clock.
+    const tenths = Math.floor((performance.now() - started) / 100);
+    const minutes = String(Math.floor(tenths / 600)).padStart(2, '0');
+    const whole = String(Math.floor(tenths / 10) % 60).padStart(2, '0');
+    display.textContent = `${minutes}:${whole},${tenths % 10}`;
+  }
+  ui['analysis-timer'].hidden = false;
+  update();
+  const interval = setInterval(update, 100);
+  document.addEventListener('visibilitychange', update);
+  return () => {
+    const total = performance.now() - started;
+    clearInterval(interval);
+    document.removeEventListener('visibilitychange', update);
+    display.textContent = seconds(total) + ' s';
+    return total;
+  };
+}
+
+function analysisSummary(total, { completed, failed, reused }, detail) {
+  const parts = [];
+  if (completed) {
+    const label = failed ? 'concluída' : 'analisada';
+    parts.push(completed === 1 ? '1 guia ' + label : completed + ' guias ' + label + 's');
+  }
+  if (failed) parts.push(failed === 1 ? '1 guia falhada' : failed + ' guias falhadas');
+  if (completed) parts.push('Média de ' + seconds(total / completed) + ' s/guia');
+  const summary = parts.length ? parts.join(' · ') + '.' : '';
+  const cached = !reused ? '' : reused === 1 ? '1 guia reutilizada.' : reused + ' guias reutilizadas.';
+  return [summary, cached, detail].filter(Boolean).join(' ');
+}
+
 ui['analyze-guides'].addEventListener('click', async () => {
+  const started = performance.now();
   if (!extractionClient || state.demo || state.analyzing
     || (state.review && !state.failedAnalysis) || !state.guides.length) return;
   const files = [...state.guides];
@@ -628,18 +666,24 @@ ui['analyze-guides'].addEventListener('click', async () => {
   }
   state.analyzing = true;
   state.failedAnalysis = false;
-  refreshDocument();
-  analysisControls();
-  setMessage(ui['analysis-status'], 'A analisar as guias selecionadas…');
   const desktop = Boolean(logistics) && !small.matches;
-  let token;
-  const started = performance.now();
-  let loginMs;
+  const stopTimer = desktop && startAnalysisTimer(started);
+  const selected = (file) => state.guides.includes(file);
+  const counts = { completed: 0, failed: 0, reused: 0 };
   const timings = [];
+  let loginMs = 0;
+  let token;
+  let status = '';
   try {
-    token = await extractionClient.login({ desktop });
-    loginMs = performance.now() - started;
-    const selected = (file) => state.guides.includes(file);
+    refreshDocument();
+    analysisControls();
+    setMessage(ui['analysis-status'], 'A analisar as guias selecionadas…');
+    const loginStart = performance.now();
+    try {
+      token = await extractionClient.login({ desktop });
+    } finally {
+      loginMs = performance.now() - loginStart;
+    }
     const ready = new Map();
     const failures = new Map();
     const existing = new Set(state.review?.documents.map(({ id }) => id));
@@ -668,10 +712,16 @@ ui['analyze-guides'].addEventListener('click', async () => {
       }
     }
     const queue = [...groups];
+    // Keep original queue indices for diagnostics and ordering. A cached result
+    // must not enter this run's progress, throughput or number of successes.
+    const reused = new Set(queue.filter(([id]) => state.completedGuides.has(id)).map(([id]) => id));
     let cursor = 0;
-    let done = 0;
+    let total = queue.length - reused.size + failures.size;
+    let done = failures.size;
     function progress() {
-      if (desktop) setMessage(ui['analysis-status'], 'A analisar guias… ' + done + ' de ' + queue.length + ' processadas.');
+      if (!desktop || !total) return;
+      const label = failures.size ? 'processada' : 'concluída';
+      setMessage(ui['analysis-status'], `A analisar guias — ${done} de ${total} ${label}${total === 1 ? '' : 's'}.`);
     }
     async function processGroup(index) {
       const [id, copies] = queue[index];
@@ -709,9 +759,14 @@ ui['analyze-guides'].addEventListener('click', async () => {
     }
     async function consume() {
       while (cursor < queue.length) {
-        await processGroup(cursor++);
-        done++;
-        progress();
+        const index = cursor++;
+        const [id] = queue[index];
+        await processGroup(index);
+        if (!reused.has(id)) {
+          if (ready.has(id) || failures.has(id)) done++;
+          else total--; // Removed from the queue before it was sent.
+          progress();
+        }
       }
     }
     progress();
@@ -729,33 +784,47 @@ ui['analyze-guides'].addEventListener('click', async () => {
       renderReview();
       if (firstReview) ui.materials.focus();
     }
-    let status = logistics && documents.length ? 'Guias analisadas. Confira a Packing List.' : state.review ? 'Guias analisadas. Confira os materiais antes da aprovação.' : 'Nenhuma guia nova para analisar.';
+    if (desktop) {
+      counts.reused = documents.filter(({ id }) => reused.has(id)).length;
+      counts.completed = documents.length - counts.reused;
+      counts.failed = pending.length;
+    } else {
+      status = logistics && documents.length ? 'Guias analisadas. Confira a Packing List.' : state.review ? 'Guias analisadas. Confira os materiais antes da aprovação.' : 'Nenhuma guia nova para analisar.';
+    }
     if (pending.length === 1 && !state.review) {
       status = pending[0].message;
     } else if (pending.length) {
       const detail = pending.map(({ files, message }) => `${files.find(selected).name}: ${message}`).join(' ');
-      status = `Guias por concluir: ${pending.length}. ${detail}`;
+      status = desktop ? detail : `Guias por concluir: ${pending.length}. ${detail}`;
     }
-    if (desktop && timings.length) {
-      const total = performance.now() - started;
-      status += ' Tempo total ' + (total / 1000).toFixed(1).replace('.', ',') + ' s.';
-      // Numeric diagnostics only, in memory for this page. No content or identifiers.
-      performance.clearMeasures('granitrans-analysis');
-      performance.measure('granitrans-analysis', { start: started, duration: total,
-        detail: { loginMs: Math.round(loginMs), requestMs: timings } });
+    if (skipped) {
+      const note = desktop ? 'As cópias idênticas foram ignoradas.'
+        : 'As cópias idênticas e as guias já importadas foram ignoradas.';
+      status = (status + ' ' + note).trim();
     }
-    setMessage(ui['analysis-status'], skipped ? `${status} As cópias idênticas e as guias já importadas foram ignoradas.` : status);
   } catch (error) {
-    state.failedAnalysis = files.some((file) => state.guides.includes(file));
-    setMessage(ui['analysis-status'], error instanceof Error ? error.message : 'Não foi possível analisar as guias.');
+    state.failedAnalysis = files.some(selected);
+    status = error instanceof Error ? error.message : 'Não foi possível analisar as guias.';
   } finally {
-    if (desktop && token) extractionClient.finish(token, () => {
-      const status = ui['analysis-status'];
-      setMessage(status, status.textContent + ' Pode fechar a janela de autenticação.');
-    });
     state.analyzing = false;
-    refreshDocument();
-    analysisControls();
+    try {
+      if (desktop && token) extractionClient.finish(token, () => {
+        const message = ui['analysis-status'];
+        setMessage(message, message.textContent + ' Pode fechar a janela de autenticação.');
+      });
+      refreshDocument();
+      analysisControls();
+    } finally {
+      if (desktop) {
+        const total = stopTimer();
+        status = files.some(selected) ? analysisSummary(total, counts, status) : 'Análise cancelada. As guias foram removidas.';
+        // Numeric diagnostics only, in memory for this page. No content or identifiers.
+        performance.clearMeasures('granitrans-analysis');
+        performance.measure('granitrans-analysis', { start: started, duration: total,
+          detail: { loginMs: Math.round(loginMs), requestMs: timings } });
+      }
+      setMessage(ui['analysis-status'], status);
+    }
   }
 });
 
