@@ -19,8 +19,32 @@ async function requests(env) {
   return (await env.OUTBOUND_FIXTURE.fetch(control)).json();
 }
 
+async function checkDesktopBase64() {
+  const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 256);
+  equal(typeof bytes.toBase64, 'function', 'native Base64 available in pinned Workerd');
+  let native;
+  for (const fallback of [false, true]) {
+    if (fallback) Object.defineProperty(bytes, 'toBase64', { value: undefined });
+    let sent;
+    await extractDocument({ id: 'test', name: 'test.png', mimeType: 'image/png', bytes }, {
+      desktop: true, apiKey: 'fixture', fetcher: async (_, options) => {
+        sent = JSON.parse(options.body).input[0].content[1].image_url;
+        return syntheticResponse({
+          guideNumber: null, loadingWarehouse: null, unloadingWarehouse: null, index: 1,
+        }, true);
+      },
+    });
+    if (fallback) equal(sent === native, true, 'native and fallback produce identical data URLs');
+    else native = sent;
+  }
+  const decoded = atob(native.split(',')[1]);
+  equal(decoded.length, bytes.length, 'all source bytes preserved');
+  equal(bytes.every((byte, i) => byte === decoded.charCodeAt(i)), true, 'lossless encoding');
+}
+
 export default {
   async test(_controller, env) {
+    await checkDesktopBase64();
     const { key, token } = await accessFixture(env);
     const access = { 'Cf-Access-Jwt-Assertion': token };
     const auth = () => new Request(env.WORKER_ORIGIN + '/auth', { headers: access });
@@ -77,8 +101,10 @@ export default {
       equal(body.reasoning.effort, 'medium', 'effort');
       equal(body.store, false, 'store');
       equal(body.text.format.schema.required.includes('guideNumber'), true, 'desktop schema');
+      const row = body.text.format.schema.properties.pages.items.properties.lines.items;
+      equal(row.required.includes('articleCode'), true, 'desktop article code');
       return syntheticResponse({
-        guideNumber: 'GT 00001/26', loadingWarehouse: 'Penafiel', unloadingWarehouse: 'Negrais', index: 1,
+        guideNumber: 'GT 00001/26', loadingWarehouse: 'Penafiel', unloadingWarehouse: 'Negrais', index: 1, articleCode: '00a-O1',
       }, true);
     });
     const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==');
@@ -98,8 +124,10 @@ export default {
     equal(entries.get('daily').total, 2, 'admitted attempts');
     for (const reply of replies) {
       const body = await reply.json();
-      if (reply.status === 200) equal(body.documents[0].guideNumber, 'GT 00001/26', 'official number');
-      else equal(body.code, 'duplicate_request', 'repeat rejected by quota');
+      if (reply.status === 200) {
+        equal(body.documents[0].guideNumber, 'GT 00001/26', 'official number');
+        equal(body.documents[0].pages[0].lines[0].articleCode, '00a-O1', 'article code');
+      } else equal(body.code, 'duplicate_request', 'repeat rejected by quota');
     }
   },
 };

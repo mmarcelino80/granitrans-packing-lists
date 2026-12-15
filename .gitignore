@@ -1,0 +1,3 @@
+# Private catalogues must never be added to the application or its fixtures.
+*.[cC][sS][vV]
+*.[iI][nN][dD][eE][xX][eE][dD][dD][bB]

@@ -15,17 +15,19 @@ const worker = 'https://packing.preview-fixture.workers.dev';
 
 async function guide(index, loadingWarehouse, unloadingWarehouse) {
   const guideNumber = 'GT 00' + index + '/26';
+  const articleCode = '00-DEMO-' + index;
   const pdf = await PDFDocument.create();
   pdf.addPage().drawText([
     'N.º da guia: ' + guideNumber,
     'Local de Carga: ' + loadingWarehouse,
     'Local de Descarga: ' + unloadingWarehouse,
     'Data de carga: 10/12/2026',
-    index + ' ch MATERIAL TESTE 20 mm STOCK',
+    'Código                  Qnt        Designação',
+    articleCode + '             ' + index + ' ch       MATERIAL TESTE 20 mm STOCK',
   ].join('\n'), { x: 35, y: 740, size: 14 });
   return {
     name: 'guia-teste-' + index + '.pdf', type: 'application/pdf', base64: await pdf.saveAsBase64(),
-    index, guideNumber, loadingWarehouse, unloadingWarehouse,
+    index, guideNumber, loadingWarehouse, unloadingWarehouse, articleCode,
   };
 }
 

@@ -21,6 +21,21 @@ const endClient = /^cliente?\s+final\b\s*[:=-]?\s*/iu;
 const equipment = new Set(['cavalete', 'par', 'Palete', 'caixa']);
 const normalized = Symbol('desktopMaterial');
 
+// The reverse index compares names without their unit prefixes. On a
+// lookup also require that prefix to agree with the physical evidence.
+export function desktopArticleDescription(value, row) {
+  const text = clean(value);
+  const prefix = unitPrefix.exec(text);
+  if (!prefix) return text;
+  if (prefix[1]) return '';
+  const name = text.slice(prefix[0].length);
+  if (!row) return name;
+  const unit = unitOf(prefix[2]);
+  if (unit === row.unit) return name || (row.unitOnly ? unit : '');
+  // An area sale can explicitly name the tile without counting tiles.
+  return row.unit === 'm²' && row.namedUnit === unit ? text : '';
+}
+
 function warn(issues, field, detail) {
   if (!issues.some((issue) => issue.field === field)) issues.push({ field, reason: 'ambiguous', detail });
 }

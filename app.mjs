@@ -12,6 +12,7 @@ import {
 import { clipboardGuides, collectGuides } from './guides.mjs';
 import * as extractionConfig from './extraction-config.mjs';
 import { createLogisticsUI, small } from './logistics-ui.mjs';
+import { createCatalogUI } from './catalog-ui.mjs';
 
 const { extractionWorkerUrl } = extractionConfig;
 import { createExtractionClient } from './extraction-client.mjs';
@@ -41,6 +42,7 @@ let emptyDate = localDateValue();
 const safeRetryWindow = 24 * 60 * 60 * 1000;
 let extractionClient;
 let logistics;
+let catalog;
 let desktopDate = '';
 if (extractionWorkerUrl) {
   ui['analysis-actions'].hidden = false;
@@ -425,7 +427,7 @@ for (const input of [ui.guides, ui.camera]) {
 let pastedCount = 0;
 document.addEventListener('paste', (event) => {
   const data = event.clipboardData;
-  if (small.matches || event.defaultPrevented || !data) return;
+  if (small.matches || event.defaultPrevented || !data || document.querySelector('dialog[open]')) return;
   const editing = event.target.isContentEditable || event.target.closest?.('input:not([type=file]), textarea');
   if (editing && data.types.includes('text/plain')) return;
   const images = clipboardGuides(data, () => ++pastedCount);
@@ -462,13 +464,18 @@ ui['clear-demo'].addEventListener('click', () => {
     'Limpar a demonstração e começar uma expedição vazia? As alterações e os ficheiros desta demonstração serão eliminados.',
   )) return;
 
+  emptyDate = localDateValue();
+  resetShipment(emptyDate);
+  ui['load-demo'].focus();
+});
+
+function resetShipment(date) {
   state.demo = false;
   state.route = [];
   state.customDestinations = [];
   state.guides = [];
   state.materials = [];
-  emptyDate = localDateValue();
-  ui.date.value = emptyDate;
+  ui.date.value = date;
   ui.introduction.value = DEFAULT_INTRODUCTION;
   ui['custom-name'].value = '';
   ui['custom-name'].removeAttribute('aria-invalid');
@@ -482,8 +489,7 @@ ui['clear-demo'].addEventListener('click', () => {
   renderGuides();
   renderMaterials();
   refreshDocument();
-  ui['load-demo'].focus();
-});
+}
 
 const reviewFields = [
   ['quantity', 'Quantidade'], ['unit', 'Unidade'], ['description', 'Descrição'],
@@ -493,6 +499,7 @@ const reviewFields = [
 ];
 
 function analysisControls() {
+  catalog?.updateControls();
   ui['new-packing-list'].disabled = state.analyzing;
   ui['analyze-guides'].disabled = !extractionClient || state.demo
     || !state.guides.length || state.analyzing || Boolean(state.review && !state.failedAnalysis);
@@ -731,6 +738,14 @@ ui['analyze-guides'].addEventListener('click', async () => {
       try {
         let document = state.completedGuides.get(id);
         if (!document) {
+          // New lists discard the document, but identical bytes must not incur another charge.
+          const previous = state.guideAttempts.get(id);
+          if (previous?.completedAt !== undefined) {
+            if (Date.now() - previous.completedAt < safeRetryWindow) {
+              throw new Error('Esta guia já foi analisada nas últimas 24 horas. Consulte o PDF guardado ou remova a guia e confira-a manualmente para evitar nova cobrança.');
+            }
+            state.guideAttempts.delete(id);
+          }
           const attempt = state.guideAttempts.get(id) ?? { id: crypto.randomUUID(), startedAt: Date.now() };
           if (attempt.unavailable) throw new Error(attempt.unavailable);
           if (Date.now() - attempt.startedAt >= safeRetryWindow) {
@@ -745,7 +760,9 @@ ui['analyze-guides'].addEventListener('click', async () => {
           }
           if (document?.id !== id) throw new Error('A resposta não corresponde à guia selecionada.');
           state.completedGuides.set(id, document);
-          state.guideAttempts.delete(id);
+          // A narrow window can later switch to desktop and discard the cached result.
+          if (logistics) state.guideAttempts.set(id, { completedAt: Date.now() });
+          else state.guideAttempts.delete(id);
         }
         ready.set(id, { document, files: copies });
       } catch (error) {
@@ -773,6 +790,7 @@ ui['analyze-guides'].addEventListener('click', async () => {
     progress();
     await Promise.all(Array.from({ length: Math.min(queue.length, desktop ? 3 : 1) }, consume));
     const ordered = queue.map(([id]) => ready.get(id)).filter(Boolean);
+    if (desktop && ordered.length) await catalog?.refresh();
     const documents = ordered.filter(({ files }) => files.some(selected)).map(({ document }) => document);
     const pending = [...failures.values()].filter(({ files }) => files.some(selected));
     state.failedAnalysis = pending.length > 0;
@@ -810,6 +828,7 @@ ui['analyze-guides'].addEventListener('click', async () => {
     state.analyzing = false;
     try {
       if (desktop && token) extractionClient.finish(token, () => {
+        if (!files.some(selected)) return;
         const message = ui['analysis-status'];
         setMessage(message, message.textContent + ' Pode fechar a janela de autenticação.');
       });
@@ -877,30 +896,42 @@ ui.share.addEventListener('click', shareDocument);
 if (extractionClient && extractionConfig.logisticsEnabled) {
   document.body.classList.add('logistics-mode');
   const newList = ui['new-packing-list'];
-  newList.hidden = small.matches;
-  small.addEventListener('change', () => { newList.hidden = small.matches; });
-  newList.addEventListener('click', () => {
-    if (small.matches || state.analyzing) return;
-    if ((state.guides.length || ui.date.value || desktopDate) && !window.confirm(
-      'Iniciar um novo Packing List? A data, as guias e as alterações atuais serão apagadas. Os PDFs já guardados mantêm-se.',
-    )) return;
-
-    state.guides = [];
+  const dialog = ui['new-list-dialog'];
+  function startNewList() {
+    // Leave the authentication client, request safeguards and persistent settings intact.
     state.failedAnalysis = false;
     state.completedGuides.clear();
-    // Keep unresolved request IDs so a retry cannot double-charge the same guide.
     desktopDate = '';
-    ui.date.value = '';
     ui.guides.value = '';
     ui.camera.value = '';
     pastedCount = 0;
-    setMessage(ui['file-error'], '');
+    dropTarget.classList.remove('drop-active');
     setMessage(ui['analysis-status'], '');
     ui['analysis-timer'].hidden = true;
     ui['analysis-time'].textContent = '';
-    renderGuides();
-    refreshDocument();
+    performance.clearMeasures('granitrans-analysis');
+    // Rendering with no attachments also clears drafts, approvals and guide corrections.
+    resetShipment('');
     ui.date.focus();
+  }
+  newList.hidden = small.matches;
+  small.addEventListener('change', () => {
+    newList.hidden = small.matches;
+    if (small.matches) dialog.close();
+  });
+  newList.addEventListener('click', () => {
+    if (small.matches || state.analyzing || dialog.open) return;
+    const hasWork = state.guides.length || ui.date.value || ui.date.validity.badInput || desktopDate
+      || pastedCount || state.completedGuides.size || state.failedAnalysis || !ui['analysis-status'].hidden
+      || !ui['file-error'].hidden || state.route.length || state.customDestinations.length || ui['custom-name'].value;
+    if (hasWork) dialog.showModal();
+    else startNewList();
+  });
+  ui['cancel-new-list'].addEventListener('click', () => dialog.close());
+  ui['confirm-new-list'].addEventListener('click', () => {
+    if (!dialog.open || small.matches || state.analyzing) return;
+    dialog.close();
+    startNewList();
   });
   ui.date.value = '';
   const container = element('section', 'card logistics-results');
@@ -910,7 +941,9 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   ui.preview.replaceWith(container);
   logistics = createLogisticsUI(container, () => ({
     route: state.route, guides: state.guides, date: ui.date.value, desktopDate, busy: state.analyzing,
+    catalog: catalog?.articles,
   }));
+  catalog = createCatalogUI({ small, analyzing: () => state.analyzing, changed: () => logistics.render() });
   ui['guides-processing-note'].textContent = 'Adicione as guias e selecione Analisar guias.';
 }
 renderMaterials();

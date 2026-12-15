@@ -47,7 +47,7 @@ export function quotaBinding(options, initial = []) {
   return { entries, binding };
 }
 
-export function syntheticResponse({ guideNumber, loadingWarehouse, unloadingWarehouse, index }, desktop) {
+export function syntheticResponse({ guideNumber, loadingWarehouse, unloadingWarehouse, index, articleCode = null }, desktop) {
   const document = {
     ...(desktop ? { guideNumber } : {}),
     loadingWarehouse, unloadingWarehouse, loadingDate: '2026-12-10', totals: [], issues: [],
@@ -57,6 +57,7 @@ export function syntheticResponse({ guideNumber, loadingWarehouse, unloadingWare
         quantity: String(index), unit: 'ch', description: 'MATERIAL TESTE 20 mm', commercialName: 'MATERIAL TESTE',
         thickness: '20 mm', finish: null, reference: null, client: null, destination: unloadingWarehouse,
         unloadingLocation: null, notes: 'STOCK', issues: [],
+        ...(desktop ? { articleCode } : {}),
       }],
     }],
   };

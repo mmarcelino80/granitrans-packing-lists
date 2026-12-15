@@ -50,6 +50,12 @@ function documentResult(pages = 1) {
   };
 }
 
+function desktopResult(pages = 1) {
+  const data = documentResult(pages);
+  for (const page of data.pages) page.lines = [{ ...material, articleCode: null }];
+  return { ...data, guideNumber: null };
+}
+
 function send(body, type = 'image/png', headers = {}) {
   return new Request('https://worker.example/extract', {
     method: 'POST',
@@ -179,6 +185,8 @@ test('uses one strict Responses API request and returns server-owned provenance'
       assert.equal(format.strict, true);
       assert.equal(format.schema.additionalProperties, false);
       assert.deepEqual(format.schema.required, ['loadingWarehouse', 'unloadingWarehouse', 'loadingDate', 'pages', 'totals', 'issues']);
+      assert.deepEqual(format.schema.properties.pages.items.properties.lines.items.required, Object.keys(material));
+      assert(!options.body.includes('articleCode'));
       return respond(data);
     },
   });
@@ -379,10 +387,33 @@ test('rejects malformed API JSON and non-JSON content without exposing them', as
   }
 });
 
+test('desktop sends identical original bytes with native and fallback Base64 across chunk boundaries', async () => {
+  const chunk = 24 * 1024;
+  const source = Uint8Array.from({ length: chunk * 2 + 10 }, (_, index) => index % 256);
+  for (const length of [chunk - 1, chunk, chunk + 1, chunk + 2, 2 * chunk + 1]) {
+    const bytes = source.subarray(5, 5 + length);
+    const expected = 'data:image/png;base64,' + Buffer.from(bytes).toString('base64');
+    let firstRequest;
+    for (const fallback of [false, true]) {
+      if (fallback) Object.defineProperty(bytes, 'toBase64', { value: undefined });
+      let body;
+      await extractDocument({ ...image, bytes }, { apiKey: testSecret, desktop: true, fetcher: async (_, options) => {
+        body = options.body;
+        return respond(desktopResult());
+      } });
+      const { image_url, detail } = JSON.parse(body).input[0].content[1];
+      assert.equal(image_url, expected);
+      assert.equal(detail, 'original');
+      if (fallback) assert.equal(body, firstRequest);
+      else firstRequest = body;
+    }
+  }
+});
+
 test('desktop reads a single official identifier verbatim for all pages without changing the mobile schema', async () => {
   const pdf = { ...image, name: 'guia-987654.pdf', mimeType: 'application/pdf', bytes: await samplePdf(2) };
   for (const guideNumber of ['0000123', 'GT sA / 00042-1', 'A  001.042/26', 'ABC', 'N/A-001', null]) {
-    const data = { ...documentResult(2), guideNumber };
+    const data = { ...desktopResult(2), guideNumber };
     const result = await extractDocument(pdf, {
       apiKey: testSecret, desktop: true,
       fetcher: async (_, options) => {
@@ -408,7 +439,7 @@ test('uncertain desktop numbers become null without losing materials or guessing
   const read = (data) => extractDocument(image, { apiKey: testSecret, desktop: true, fetcher: async () => respond(data) });
   for (const reason of ['missing', 'illegible', 'ambiguous', 'conflicting']) {
     const issue = { field: 'guideNumber', reason, detail: 'Número por confirmar.' };
-    const data = { ...documentResult(), guideNumber: reason === 'missing' ? null : '0009' };
+    const data = { ...desktopResult(), guideNumber: reason === 'missing' ? null : '0009' };
     if (reason === 'conflicting') data.pages[0].issues.push(issue);
     else data.issues.push(issue);
     const result = await read(data);
@@ -420,10 +451,10 @@ test('uncertain desktop numbers become null without losing materials or guessing
     '', '  ', '—', '0?42', 'A\nB', '00\uFFFD', 'N/A', 'n.d.', 'null', 'undefined', '[Guia por confirmar]',
     'ilegível', 'desconhecido', 'sem  número', '  EM FALTA ', 'não identificado', 'Nao disponivel', 'por confirmar',
   ]) {
-    assert.equal((await read({ ...documentResult(), guideNumber })).guideNumber, null);
+    assert.equal((await read({ ...desktopResult(), guideNumber })).guideNumber, null);
   }
   for (const guideNumber of [undefined, 123, ['001'], { value: '01' }]) {
-    await assert.rejects(read({ ...documentResult(), guideNumber }), problem('invalid_extraction', 502));
+    await assert.rejects(read({ ...desktopResult(), guideNumber }), problem('invalid_extraction', 502));
   }
 });
 
@@ -436,14 +467,14 @@ test('desktop trial isolates low effort and factory routing from the default and
       assert.equal(body.instructions.includes('not a row destination'), !desktop);
       assert.equal(body.store, false);
       assert.equal(body.instructions.includes('guideNumber'), desktop);
-      return respond(desktop ? { ...documentResult(), guideNumber: null } : documentResult());
+      return respond(desktop ? desktopResult() : documentResult());
     } });
   }
 });
 
 test('desktop keeps separate physical rows and routing evidence for local interpretation', async () => {
   const slab = {
-    ...material, quantity: '1', unit: 'ch', description: 'Chapa TESTE ÁGATA polida 002 [B01]',
+    ...material, articleCode: null, quantity: '1', unit: 'ch', description: 'Chapa TESTE ÁGATA polida 002 [B01]',
     commercialName: 'TESTE ÁGATA', thickness: null, finish: 'polida', reference: '[B01]',
     destination: 'Lyon', unloadingLocation: null, client: 'F-001', issues: [],
     notes: 'Comande; ESCOVAR ANTE DE ENVIAR; Quant: 3.27',
@@ -476,5 +507,60 @@ test('desktop keeps separate physical rows and routing evidence for local interp
   assert.match(instructions, /Never count slabs from Quant: or m²/u);
   assert.match(instructions, /Destino: França.*FRANÇA note only/u);
   assert.match(instructions, /Never infer STOCK.*Absent client: null without issue/u);
-  assert.deepEqual(text.format.schema.properties.pages.items.properties.lines.items.required, Object.keys(material));
+  assert.deepEqual(text.format.schema.properties.pages.items.properties.lines.items.required, Object.keys(slab));
+});
+
+test('desktop keeps articleCode verbatim per row, independent of reference, guide, client and notes', async () => {
+  const data = { ...desktopResult(), guideNumber: 'GT/00042' };
+  const codes = ['0', '0'.repeat(4) + '79', '0'.repeat(21) + '87', '0O1I1L5S8B2Z', '0O1I1L5S8B22', '  aB-0  4.5 / á  ', null];
+  data.pages[0].lines = codes.map((articleCode) => ({
+    ...material, articleCode, client: 'DEMO-009', notes: 'ENCOMENDA DEMO/002; ESCOVAR', issues: [],
+  }));
+  let request;
+  const result = await extractDocument(image, { apiKey: testSecret, desktop: true, fetcher: async (_, options) => {
+    request = JSON.parse(options.body);
+    return respond(data);
+  } });
+  const row = request.text.format.schema.properties.pages.items.properties.lines.items;
+  assert.equal(row.additionalProperties, false);
+  assert.deepEqual(row.properties.articleCode, { type: ['string', 'null'] });
+  assert(row.required.includes('articleCode'));
+  assert.match(request.instructions, /articleCode verbatim only from this row's “Código” column/u);
+  assert(request.instructions.includes('0/O, 1/I, 1/L, 5/S, 8/B or 2/Z'));
+  assert.match(request.instructions, /Never use guide, customer, AT, lot, order, tax or vehicle IDs, thickness, quantity or commercial references/u);
+  assert.deepEqual(result, { id: image.id, name: image.name, ...data });
+});
+
+test('uncertain article codes only disable the lookup in scope without blocking the material', async () => {
+  const pdf = { ...image, mimeType: 'application/pdf', bytes: await samplePdf(2) };
+  const data = desktopResult(2);
+  const read = () => extractDocument(pdf, { apiKey: testSecret, desktop: true, fetcher: async () => respond(data) });
+  const issue = { field: 'articleCode', reason: 'ambiguous', detail: 'Código incerto.' };
+  const codes = ['001', '002', null, '', '  ', '0?4', '0\uFFFD4', 'A\nB'];
+  data.pages[0].lines = codes.map((articleCode) => ({ ...material, articleCode }));
+  data.pages[0].lines[0].issues = [issue, ...material.issues];
+  data.pages[1].lines[0].articleCode = '003';
+  const result = await read();
+  assert.deepEqual(result.pages[0].lines.map((row) => row.articleCode), [null, '002', null, null, null, null, null, null]);
+  assert.equal(result.pages[1].lines[0].articleCode, '003');
+  for (const line of result.pages[0].lines) assert.deepEqual(line.issues, material.issues);
+  data.pages[0].issues.push(issue);
+  const pageDoubt = await read();
+  assert.deepEqual(pageDoubt.pages[0].issues, []);
+  assert(pageDoubt.pages[0].lines.every((line) => line.articleCode === null));
+  assert.equal(pageDoubt.pages[1].lines[0].articleCode, '003');
+  data.issues.push(issue);
+  const documentDoubt = await read();
+  assert.deepEqual(documentDoubt.issues, []);
+  assert(documentDoubt.pages.every((page) => page.lines.every((line) => line.articleCode === null)));
+});
+
+test('desktop requires the provider to return a string or null for each article code, never a number', async () => {
+  const data = desktopResult();
+  for (const articleCode of [undefined, 0, 123, false, ['01'], { value: '01' }]) {
+    data.pages[0].lines[0].articleCode = articleCode;
+    await assert.rejects(extractDocument(image, {
+      apiKey: testSecret, desktop: true, fetcher: async () => respond(data),
+    }), problem('invalid_extraction', 502));
+  }
 });
