@@ -163,6 +163,14 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         self.assertFalse(any(url.startswith(WORKER_ORIGIN + "/") for url in self.requests))
         self.assert_metric("simulation", case)
 
+    def correct_number(self, card, value):
+        # The original synthetic scans do not supply a structured official number.
+        number = card.locator(".guide-numbers input")
+        expect(number).to_have_value("")
+        expect(card.get_by_role("button", name="Aprovar", exact=True)).to_be_disabled()
+        number.fill(value)
+        card.get_by_role("button", name="Confirmar conferência dos avisos").click()
+
     def test_default_simulation_uses_local_app_popup_and_no_external_server(self):
         page, response = self.open_preview()
         banner = page.locator("#private-preview")
@@ -233,7 +241,9 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
             popup.value.wait_for_event("close", timeout=5000)
         self.assertEqual([metric[1] for metric in self.metrics], [CASE, "guia-duas-paginas.pdf"])
         editor = page.locator(".logistics-document textarea").first
-        expect(editor).to_have_value(re.compile(r"De BRAGA\s+Para Loulé:"))
+        page.on("dialog", lambda dialog: dialog.accept())
+        self.correct_number(page.locator(".logistics-document").first, "000120")
+        expect(editor).to_have_value(re.compile(r"De BRAGA \(Guia 000120\)\s+Para Loulé:"))
         self.assertTrue(editor.evaluate("""el => {
             const data = new DataTransfer();
             data.setData('text/plain', 'Texto para conferência');
@@ -246,6 +256,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         editor.fill(original.replace("De BRAGA", ""))
         expect(page.locator(".logistics-document").first.get_by_role("button", name="Aprovar")).to_be_disabled()
         editor.fill(original)
+        page.locator(".logistics-document").first.get_by_role("button", name="Confirmar conferência dos avisos").click()
         expect(page.locator(".logistics-document").first.get_by_role("button", name="Aprovar")).to_be_enabled()
         page.set_viewport_size({"width": 390, "height": 844})
         self.assertFalse(attach(CASE))
@@ -271,6 +282,8 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         expect(cards.nth(0)).to_contain_text("Descarga em Negrais")
         expect(cards.nth(1)).to_contain_text("Descarga en Santiago")
         first = cards.first
+        page.on("dialog", lambda dialog: dialog.accept())
+        self.correct_number(first, "000026")
         approve = first.get_by_role("button", name="Aprovar", exact=True)
         download = first.get_by_role("button", name="Descarregar PDF")
         expect(download).to_be_disabled()
@@ -283,6 +296,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         editor.fill(editor.input_value() + "\n".join(["", *[approved_line] * 85]))
         self.assertGreater(editor.bounding_box()["height"], initial_height)
         expect(download).to_be_disabled()
+        first.get_by_role("button", name="Confirmar conferência dos avisos").click()
         approve.click()
         with page.expect_download() as saved:
             download.click()
@@ -314,8 +328,11 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
             "Descarga em Negrais", "Descarga en Santiago", "Descarga em Paris",
         )]
         notices = ".logistics-document-notices"
-        expect(negrais.locator(notices)).to_have_count(0)
-        expect(santiago.locator(notices)).to_have_count(0)
+        expect(negrais.locator(notices)).to_contain_text("Número de guia por confirmar")
+        expect(santiago.locator(notices)).to_contain_text("Número de guia por confirmar")
+        self.correct_number(negrais, "00001")
+        self.correct_number(santiago, "00002")
+        paris.locator(".guide-numbers input").fill("00003")
         expect(paris.locator(notices)).to_contain_text("A mancha tapa")
         expect(paris.get_by_role("button", name="Aprovar", exact=True)).to_be_disabled()
 
@@ -324,7 +341,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
             card.get_by_role("button", name="Aprovar", exact=True).click()
             saved_paths.append(self.persisted_download(
                 page, card.get_by_role("button", name="Descarregar PDF"), directory,
-                f"PACKING LIST - Descarga {suffix}.pdf",
+                f"20261126 - PACKING LIST - Descarga {suffix}.pdf",
             ))
 
         # Confirming while the quantity is unresolved must still block this discharge.
@@ -341,7 +358,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         paris.get_by_role("button", name="Aprovar", exact=True).click()
         saved_paths.append(self.persisted_download(
             page, paris.get_by_role("button", name="Descarregar PDF"), directory,
-            "PACKING LIST - Descarga em Paris.pdf",
+            "20261126 - PACKING LIST - Descarga em Paris.pdf",
         ))
 
         # A new guide whose discharge is unknown blocks even the prior approved exports.

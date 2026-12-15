@@ -283,6 +283,8 @@ const extractionSchema = record({
   totals: list(total),
   issues,
 });
+const desktopSchema = record({ guideNumber: nullableText, ...extractionSchema.properties });
+const missingGuideNumber = /^(?:n\s*\/\s*a|n\.d\.|\[guia por confirmar\]|null|undefined|ileg[íi]vel|ausente|desconhecido|sem n[úu]mero|em falta|por confirmar|n[ãa]o (?:identificado|dispon[íi]vel|indicado|leg[íi]vel|consta|aplic[áa]vel))$/iu;
 
 function instructions(desktop) {
   const routing = desktop
@@ -298,9 +300,10 @@ Copy quantities, units and printed totals faithfully. When the description expli
 Use null for absent, illegible, conflicting or uncertain values. Report uncertainty in issues with a field name, reason and concise detail in European Portuguese, including unclear quantities, destinations or unreadable pages. Do not invent, infer, translate, or silently correct values. Use empty arrays for absent lines, totals or issues.`;
 }
 
-// Desktop keeps the same schema and model. Keep each physical row separate so
-// the app can reconcile the printed totals before grouping materials by origin.
+// The guide number belongs to the source document, never to an individual
+// material row. Keep the existing contract unchanged for mobile.
 const desktopInstructions = `
+Copy guideNumber only from the official guide number field in the source document (e.g. "N.º da guia"). Return the exact printed identifier as a string, preserving leading zeros, letter case, series, spaces and separators. Never infer it or use a filename, page number, customer, article, lot, order or reference number. If absent, incomplete, illegible, ambiguous or conflicting across pages, return null and report an issue with field "guideNumber" at document level. Do not guess missing characters.
 For the desktop packing list, keep an article reference distinct from the lot. Omit lot or batch identifiers from all material fields. Never drop model numbers, sizes, finishes or commercial references. Keep destination and customer annotations separate from the product name. Preserve handling notes once, separated by semicolons. Omit repeated unit labels and redundant Quant: annotations from descriptions. Keep issue details brief and report each problem once.
 Keep CLIENTE FINAL and its exact legible name in notes, distinct from any ordering customer code. If that name is doubtful, retain only the label CLIENTE FINAL and report a client issue. Do not guess the name.
 Read physical slab counts (ch, chapa, chapas) including chapas de encosto. When an explicit count accompanies a surface measurement use the physical quantity and unit ch for the row and keep the measured area in notes with its m² unit. Do not count the same material twice. Never turn an area, a lot number or an administrative quantity into a slab count. If a slab count cannot be read, use null and report the issue. Keep m² for products sold only by area. Keep separate printed totals with their units and scopes.
@@ -336,7 +339,7 @@ function matchesSchema(value, schema) {
   }
 }
 
-function parseDocument(responseBody, expectedPages) {
+function parseDocument(responseBody, expectedPages, schema) {
   if (responseBody?.status === 'incomplete' && responseBody.incomplete_details?.reason === 'max_output_tokens') {
     throw new ExtractionError(502, 'extraction_token_limit', 'A leitura atingiu o limite de saída. Divida a guia ou confira-a manualmente.');
   }
@@ -360,11 +363,21 @@ function parseDocument(responseBody, expectedPages) {
     throw invalidExtraction();
   }
   const data = JSON.parse(content.text);
-  if (!matchesSchema(data, extractionSchema)
+  if (!matchesSchema(data, schema)
     || data.pages.length !== expectedPages
     || data.pages.some((page, index) => page.page !== index + 1 || page.totals.some(({ scope }) => scope === 'document'))
     || data.totals.some(({ scope }) => scope === 'page')) {
     throw invalidExtraction();
+  }
+  if (data.guideNumber != null) {
+    // Keep the remaining extraction usable when the model both proposes a
+    // number and marks it as uncertain. Never coerce, trim or rebuild the ID.
+    const disputed = ({ issues }) => issues.some(({ field }) => field === 'guideNumber');
+    if (!/[\p{L}\p{N}]/u.test(data.guideNumber) || /[\p{Cc}\p{Zl}\p{Zp}?\uFFFD]/u.test(data.guideNumber)
+        || missingGuideNumber.test(data.guideNumber.trim().replace(/\s+/gu, ' '))
+        || disputed(data) || data.pages.some((page) => disputed(page) || page.lines.some(disputed))) {
+      data.guideNumber = null;
+    }
   }
   return data;
 }
@@ -374,6 +387,7 @@ export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, f
     throw new ExtractionError(503, 'extraction_unavailable', 'A leitura automática está indisponível.');
   }
   const expectedPages = await documentPageCount(bytes, mimeType);
+  const schema = desktop ? desktopSchema : extractionSchema;
   const request = {
     model: EXTRACTION_MODEL,
     store: false,
@@ -386,7 +400,7 @@ export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, f
         documentInput(bytes, mimeType),
       ],
     }],
-    text: { format: { type: 'json_schema', name: 'packing_list_guide', strict: true, schema: extractionSchema } },
+    text: { format: { type: 'json_schema', name: 'packing_list_guide', strict: true, schema } },
     max_output_tokens: MAX_OUTPUT_TOKENS,
   };
   signal ??= AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
@@ -428,7 +442,7 @@ export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, f
   }
   try {
     const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(responseBytes));
-    return { id, name, ...parseDocument(body, expectedPages) };
+    return { id, name, ...parseDocument(body, expectedPages, schema) };
   } catch (error) {
     if (error instanceof ExtractionError) throw error;
     throw invalidExtraction();

@@ -20,16 +20,20 @@ python3 -m http.server 8000
 
 Abra `http://localhost:8000/granitrans-packing-lists/`. Se a cópia local tiver outro nome, use esse nome no endereço. Os caminhos relativos também permitem servir o projeto em `/granitrans-packing-lists/` no GitHub Pages.
 
-Para rever a v0.3 numa sessão privada do Edge, consulte o [guia de instalação e testes no Windows](docs/testar-v03-windows.md). O lançador abre em modo de simulação por predefinição.
+Para rever a v0.3.1 numa sessão privada do Edge, consulte o [guia de instalação e testes no Windows](docs/testar-v03-windows.md). O lançador abre em modo de simulação por predefinição.
 
-## Leitura assistida no desktop v0.3
+## Leitura assistida no desktop v0.3.1
 
-Consulte o [relatório de implementação, testes e limitações](docs/relatorio-v03-desktop.md).
+Consulte o [relatório de implementação, testes e publicação](docs/relatorio-v031-desktop.md).
 
 1. Capture a guia com **Windows + Shift + S** ou **Print Screen** e cole com **Ctrl + V** na aplicação. Repita para as guias seguintes. Pode também selecionar ou arrastar JPG, PNG e PDF para a zona de carregamento.
 2. Retire os anexos indesejados pelo botão × de cada linha. Só **Analisar guias** inicia o envio. A janela do Cloudflare confirma a sessão e transporta as guias. Fecha no fim da análise confirmada. Se o navegador bloquear o fecho, aguarde a indicação de que já pode fechá-la.
 3. Confira cada descarga com as guias originais. A aplicação apresenta o **Local de Carga** na linha **De**, seguido dos destinos finais. As descargas em Portugal usam português, em Santiago usam espanhol e nas instalações francesas usam português e francês. A unidade de chapa é **ch**. As áreas só aparecem como quantidade principal dos materiais medidos em m².
-4. Edite o texto, incluindo por colagem, corrija os campos por confirmar e confira os avisos. Aprove e descarregue o PDF A4 de cada descarga. Uma edição exige nova aprovação dessa descarga. Guias pendentes ou sem descarga identificada suspendem a exportação.
+4. Abra **Conferir números das guias** para comparar cada ficheiro com o original. Corrija o número nesse campo, incluindo a série e os zeros à esquerda. A aplicação atualiza a origem correspondente sem alterar os materiais.
+5. Se a data faltar ou divergir, preencha **Data de carregamento** ou corrija a data no texto de cada descarga em DD/MM/AAAA. A data aprovada determina o prefixo do PDF, por exemplo `20261215 - PACKING LIST - Descarga em Paris.pdf`.
+6. Edite o texto, confira os avisos e aprove cada descarga física. Negrais e Logística têm aprovações separadas e partilham um PDF quando ambas estão presentes e têm a mesma data. No PDF, Logística começa numa página nova depois de Negrais. As restantes descargas são independentes. Uma edição exige nova aprovação da secção alterada. Guias pendentes ou sem descarga identificada suspendem a exportação.
+
+O desktop processa até três pedidos simultâneos e conserva a ordem dos anexos. Quando uma guia falha, mantenha os anexos e volte a analisar para recuperar apenas o que ficou por concluir. As leituras confirmadas continuam disponíveis nesta janela. A aplicação mede o tempo total e os tempos individuais em memória.
 
 No telemóvel, mantenha o fluxo da v0.2. Selecione a ordem das descargas francesas, analise as guias e aprove o TXT bilingue antes de preparar o email.
 

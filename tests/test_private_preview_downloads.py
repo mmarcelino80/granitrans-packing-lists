@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from tools.private_preview import (
     APP_FILES,
@@ -29,7 +29,7 @@ const ui = createLogisticsUI(globalThis.document.querySelector('main'), () => ({
   route: ['Paris'], date: '2026-11-30', guides: [file], busy: false,
 }));
 ui.receive([{ files: [file], document: {
-  id: 'fixture', name: 'teste.pdf', loadingWarehouse: 'Braga',
+  id: 'fixture', name: 'teste.pdf', guideNumber: '000301', loadingWarehouse: 'Braga',
   unloadingWarehouse: 'Paris', loadingDate: '2026-11-30', issues: [], totals: [],
   pages: [{ page: 1, issues: [], totals: [], lines: [{
     destination: 'Paris', quantity: '2', unit: 'Chapas', description: 'Ação Œuvre',
@@ -141,11 +141,88 @@ class PreviewDownloadTests(unittest.TestCase):
                     self.assertFalse(temporary_file.exists())
             browser.close()
 
-        pdf = self.directory / (TITLE + ".pdf")
+        pdf = self.directory / ("20261130 - " + TITLE + ".pdf")
         txt = self.directory / (TITLE + ".txt")
         self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
         self.assertIn("Ação Œuvre", txt.read_text(encoding="utf-8"))
         self.assertEqual({file.name for file in self.directory.iterdir()}, {pdf.name, txt.name})
+
+    def test_paired_approval_date_correction_and_independent_download(self):
+        self.bootstrap = """
+import { createLogisticsUI } from './logistics-ui.mjs';
+const guides = ['logistica.pdf', 'braga.pdf', 'negrais.pdf', 'negrais-b.pdf'].map(
+  name => new File([name], name));
+const discharges = ['Logística', 'Braga', 'Negrais', 'Negrais'];
+const numbers = ['000030', 'GT-0001', '000011', null];
+let desktopDate = '';
+const ui = createLogisticsUI(document.querySelector('main'), () => ({
+  route: [], desktopDate, guides, busy: false,
+}));
+ui.receive(guides.map((file, i) => ({files: [file], document: {
+  id: String(i), name: file.name, guideNumber: numbers[i], loadingWarehouse: 'Coimbra',
+  unloadingWarehouse: discharges[i], loadingDate: i === 3 ? null : '2026-12-15', issues: [], totals: [],
+  pages: [{page: 1, issues: [], totals: [], lines: [{
+    quantity: '2', unit: 'ch', description: 'Quartzo ' + i, issues: [],
+  }]}],
+}})));
+window.setDate = date => { desktopDate = date; ui.render(); };
+"""
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=which("chromium"), proxy={"server": "http://127.0.0.1:1"})
+            context = browser.new_context(offline=True, service_workers="block")
+            context.route("**/*", self.serve)
+            page = context.new_page()
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.goto(APP_URL)
+            cards = page.locator(".logistics-document")
+            expect(cards.locator("h3")).to_have_text([
+                "PACKING LIST - Descarga em Negrais", "PACKING LIST - Descarga em Logística",
+                "PACKING LIST - Descarga em Braga",
+            ])
+            negrais, logistics, braga = [cards.nth(i) for i in range(3)]
+            paired = page.get_by_role("button", name="Descarregar PDF conjunto")
+            independent = braga.get_by_role("button", name="Descarregar PDF")
+            for card in (logistics, braga):
+                card.get_by_role("button", name="Aprovar", exact=True).click()
+            expect(paired).to_be_disabled()
+            expect(independent).to_be_enabled()
+            editor = negrais.locator("textarea")
+            self.assertIn("[Data por confirmar]", editor.input_value())
+            number = negrais.get_by_label("Número da guia · negrais-b.pdf")
+            number.fill("000012")
+            page.evaluate("setDate('2026-12-16')")
+            self.assertIn("De COIMBRA (Guias 000011, 000012)", editor.input_value())
+            self.assertIn("16/12/2026", editor.input_value())
+            confirm = negrais.get_by_role("button", name="Confirmar conferência dos avisos")
+            approve = negrais.get_by_role("button", name="Aprovar", exact=True)
+            confirm.click()
+            approve.click()
+            expect(paired).to_be_disabled()
+            with page.expect_download() as other:
+                independent.click()
+            self.assertEqual(other.value.suggested_filename, "20261215 - PACKING LIST - Descarga em Braga.pdf")
+            editor.fill(editor.input_value().replace("16/12/2026", "31/02/2026"))
+            confirm.click()
+            expect(approve).to_be_disabled()
+            editor.fill(editor.input_value().replace("31/02/2026", "15/12/2026") + "\n2 un Referência Ç")
+            confirm.click()
+            approve.click()
+            expect(paired).to_be_enabled()
+            negrais.locator("summary").click()
+            number.fill("000011")
+            expect(paired).to_be_disabled()
+            expect(independent).to_be_enabled()
+            self.assertIn("De COIMBRA (Guia 000011)", editor.input_value())
+            self.assertIn("Referência Ç", editor.input_value())
+            confirm.click()
+            approve.click()
+            with page.expect_download() as joined:
+                paired.click()
+            self.assertEqual(joined.value.suggested_filename,
+                             "20261215 - PACKING LIST - Descarga em Negrais e Logística.pdf")
+            self.assertTrue(joined.value.path().read_bytes().startswith(b"%PDF-"))
+            context.close()
+            browser.close()
 
     def serve(self, route):
         url = route.request.url
@@ -156,7 +233,7 @@ class PreviewDownloadTests(unittest.TestCase):
             )
             return
         if url == APP_URL + "test-export.mjs":
-            route.fulfill(headers=APP_SECURITY, content_type="text/javascript", body=BOOTSTRAP)
+            route.fulfill(headers=APP_SECURITY, content_type="text/javascript", body=getattr(self, "bootstrap", BOOTSTRAP))
             return
         if url.startswith(APP_URL):
             path = url[len(APP_URL):]

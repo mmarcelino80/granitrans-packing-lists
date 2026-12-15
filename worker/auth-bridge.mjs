@@ -65,13 +65,17 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
       result(401, { error: 'A sessão expirou. Volte a autenticar-se.' });
       return;
     }
-    if (processing.has(requestId) || processing.size >= (event.data.desktop === true ? 3 : 1)) {
+    // A replay of an in-flight desktop message shares its original reply. A
+    // second 409 with the same requestId would mask the real result in the app.
+    const key = requestId.toLowerCase();
+    if (event.data.desktop === true && processing.has(key)) return;
+    if (processing.has(key) || processing.size >= (event.data.desktop === true ? 3 : 1)) {
       result(409, { error: 'Já existe uma leitura em curso nesta sessão.' });
       return;
     }
     const type = /\.jpe?g$/iu.test(file.name) ? 'image/jpeg' : /\.png$/iu.test(file.name) ? 'image/png'
       : /\.pdf$/iu.test(file.name) ? 'application/pdf' : 'application/octet-stream';
-    processing.add(requestId);
+    processing.add(key);
     try {
       const response = await fetch('/extract', {
         method: 'POST',
@@ -93,7 +97,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
     } catch {
       result(0, null);
     } finally {
-      processing.delete(requestId);
+      processing.delete(key);
     }
   });
   notify({ type: 'granitrans:session', expiresAt });

@@ -41,6 +41,7 @@ let emptyDate = localDateValue();
 const safeRetryWindow = 24 * 60 * 60 * 1000;
 let extractionClient;
 let logistics;
+let desktopDate = '';
 if (extractionWorkerUrl) {
   ui['analysis-actions'].hidden = false;
   try {
@@ -393,7 +394,10 @@ async function shareDocument() {
 
 ui.date.value = emptyDate;
 ui.introduction.value = DEFAULT_INTRODUCTION;
-ui.date.addEventListener('input', refreshDocument);
+ui.date.addEventListener('input', () => {
+  if (logistics && !small.matches) desktopDate = ui.date.value;
+  refreshDocument();
+});
 ui.introduction.addEventListener('input', refreshDocument);
 
 for (const button of document.querySelectorAll('[data-destination]')) {
@@ -809,7 +813,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
     ui.approve.closest('.document-actions'), document.querySelector('.mobile-nav')]) node.remove();
   ui.preview.replaceWith(container);
   logistics = createLogisticsUI(container, () => ({
-    route: state.route, guides: state.guides, date: ui.date.value, busy: state.analyzing,
+    route: state.route, guides: state.guides, date: ui.date.value, desktopDate, busy: state.analyzing,
   }));
   ui['guides-processing-note'].textContent = 'Adicione as guias e selecione Analisar guias.';
 }

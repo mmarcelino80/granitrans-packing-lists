@@ -26,7 +26,7 @@ ROWS = (
     "óôõöœùúûüÿ",
     "¿¡²ªº«»€",
 )
-FONT_SIZES = (("Bold", 16), ("Regular", 10))
+FONT_SIZES = (("Bold", 19), ("Regular", 10.7))
 PDF_COMMAND = r"""
 import { readFileSync } from 'node:fs';
 import { packingPDF } from './packing-pdf.mjs';
@@ -34,7 +34,8 @@ const rows = JSON.parse(readFileSync(0, 'utf-8'));
 const assets = './assets/';
 const regular = readFileSync(assets + 'NotoSans-Regular.ttf');
 const bold = readFileSync(assets + 'NotoSans-Bold.ttf');
-const sheet = rows.map(row => Array.from(row).join('   ')).join('\n\n');
+// Keep the title glyph boxes clear of ascenders on the next line.
+const sheet = rows.map(row => Array.from(row).join(' ')).join('\n\n');
 process.stdout.write(await packingPDF(sheet, sheet, {
   logo: readFileSync(assets + 'granitrans-logo.png'), fonts: [regular, bold],
 }));
@@ -78,7 +79,7 @@ class PDFRasterTests(unittest.TestCase):
             with Image.open(io.BytesIO(pixmap.tobytes("png"))) as rendered:
                 mupdf = rendered.convert("L")
         fonts = {
-            weight: ImageFont.truetype(str(ROOT / "assets" / f"NotoSans-{weight}.ttf"), size * DPI // 72)
+            weight: ImageFont.truetype(str(ROOT / "assets" / f"NotoSans-{weight}.ttf"), round(size * DPI / 72))
             for weight, size in FONT_SIZES
         }
 
