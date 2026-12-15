@@ -124,3 +124,9 @@ test('keeps doubtful client and quantities unresolved in separate lines', () => 
   assert.doesNotMatch(output[0], /T\?STE/u);
   assert.match(output[2], /^\? palettes /u);
 });
+
+test('desktop omits supplementary decimal areas and repeated equipment units', () => {
+  assert.deepEqual(lines([{ ...slab, quantity: '4', unit: 'par', description: 'PAR DE CAVALETES' }]), ['4 pares de cavaletes']);
+  assert.deepEqual(lines([{ ...slab, quantity: '2', unit: 'pal', description: 'PALETES de madeira' }]), ['2 paletes de madeira']);
+  assert.deepEqual(lines([{ ...slab, notes: 'Quant: 5,12; RISCADA' }]), [lines([slab])[0] + ' (RISCADA)']);
+});

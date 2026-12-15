@@ -1,35 +1,11 @@
+import { accessFixture, quotaBinding, syntheticResponse } from './fixtures.mjs';
 import worker, { createHandler } from '../index.mjs';
 import { extractDocument } from '../extraction.mjs';
 
 const control = 'https://runtime-control.example.test/';
-const encode = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-const jsonPart = (value) => encode(new TextEncoder().encode(JSON.stringify(value)));
 
 function equal(actual, expected, step) {
   if (actual !== expected) throw new Error(`${step}: expected ${expected}, got ${actual}`);
-}
-
-async function accessFixture(env) {
-  const algorithm = {
-    name: 'RSASSA-PKCS1-v1_5',
-    modulusLength: 2048,
-    publicExponent: new Uint8Array([1, 0, 1]),
-    hash: 'SHA-256',
-  };
-  const pair = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
-  const { n, e } = await crypto.subtle.exportKey('jwk', pair.publicKey);
-  const key = { kid: 'offline-test', kty: 'RSA', alg: 'RS256', use: 'sig', n, e };
-  const unsigned = [
-    jsonPart({ alg: key.alg, kid: key.kid }),
-    jsonPart({
-      iss: 'https://' + env.ACCESS_TEAM_DOMAIN,
-      aud: [env.ACCESS_AUD],
-      exp: Math.floor(Date.now() / 1000) + 900,
-      email: 'operator@example.test',
-    }),
-  ].join('.');
-  const signed = await crypto.subtle.sign(algorithm, pair.privateKey, new TextEncoder().encode(unsigned));
-  return { key, token: unsigned + '.' + encode(new Uint8Array(signed)) };
 }
 
 async function configure(env, key, status) {
@@ -89,5 +65,41 @@ export default {
     }
     equal(rejection?.code, 'extraction_rejected', 'OpenAI redirect in the offline service');
     equal((await requests(env)).openAIRequests, 1, 'simulated OpenAI calls with no follow');
+
+    await configure(env, key, 200);
+    const { binding, entries } = quotaBinding(env);
+    const enabled = { ...env, USAGE_QUOTA: binding, EXTRACTION_ENABLED: 'true', OPENAI_API_KEY: 'synthetic-only' };
+    let calls = 0;
+    const handler = createHandler(async (_url, options) => {
+      calls++;
+      const body = JSON.parse(options.body);
+      equal(body.model, 'gpt-6-luna', 'model');
+      equal(body.reasoning.effort, 'medium', 'effort');
+      equal(body.store, false, 'store');
+      equal(body.text.format.schema.required.includes('guideNumber'), true, 'desktop schema');
+      return syntheticResponse({
+        guideNumber: 'GT 00001/26', loadingWarehouse: 'Penafiel', unloadingWarehouse: 'Negrais', index: 1,
+      }, true);
+    });
+    const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==');
+    const send = (requestId) => handler(new Request(env.WORKER_ORIGIN + '/extract', {
+      method: 'POST',
+      headers: {
+        ...access, Origin: env.WORKER_ORIGIN, Authorization: 'Bearer ' + tokenMatch[1],
+        'X-Guide-Request': requestId, 'X-Guide-Name': 'synthetic.png',
+        'Content-Type': 'image/png', 'X-Guide-Layout': 'desktop',
+      },
+      body: Uint8Array.from(png, (character) => character.charCodeAt(0)),
+    }), enabled);
+    const same = crypto.randomUUID();
+    const replies = await Promise.all([send(same), send(crypto.randomUUID()), send(same)]);
+    equal(replies.map((reply) => reply.status).sort().join(','), '200,200,409', 'simultaneous attempts');
+    equal(calls, 2, 'distinct attempts at the provider');
+    equal(entries.get('daily').total, 2, 'admitted attempts');
+    for (const reply of replies) {
+      const body = await reply.json();
+      if (reply.status === 200) equal(body.documents[0].guideNumber, 'GT 00001/26', 'official number');
+      else equal(body.code, 'duplicate_request', 'repeat rejected by quota');
+    }
   },
 };

@@ -1,4 +1,4 @@
-"""Open an isolated Windows Edge session for Granitrans v0.3 acceptance testing."""
+"""Open an isolated Windows Edge session for Granitrans v0.3.1 acceptance testing."""
 
 import csv
 import json
@@ -26,7 +26,7 @@ else:
 APP_URL = policy.APP_URL
 WORKER_ORIGIN = policy.WORKER_ORIGIN
 SIM_WORKER_ORIGIN = "https://packing-list-simulation.example.test"
-APP_TITLE = "Granitrans v0.3 — Ambiente de testes"
+APP_TITLE = "Granitrans v0.3.1 — Ambiente de testes"
 MODES = {"simulation": "Simulação", "auth": "Autenticação", "live": "Extração real"}
 NONCE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 SCRIPT = "text/javascript; charset=utf-8"
@@ -359,7 +359,7 @@ def downloads_directory():
 
 def save_preview_export(download, directory):
     name = download.suggested_filename
-    if not re.fullmatch(r"PACKING LIST - [^<>:\"/\\|?*\x00-\x1f]{1,180}\.(?:pdf|txt)", name):
+    if not re.fullmatch(r"(?:[0-9]{8} - )?PACKING LIST - [^<>:\"/\\|?*\x00-\x1f]{1,180}\.(?:pdf|txt)", name):
         raise ValueError("Nome de ficheiro de exportação inválido.")
     filename = Path(name)
 

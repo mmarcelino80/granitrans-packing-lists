@@ -270,3 +270,33 @@ test('rejects a malformed extraction result', async () => {
   await assert.rejects(presented, /Não foi possível confirmar/u);
   assert.equal(popup.closed, false);
 });
+
+test('desktop correlates three concurrent replies and waits for the last before closing', async () => {
+  const window = fakeWindow();
+  const client = createExtractionClient(origin, window.page);
+  const { popup, handle } = await login(client, window, { desktop: true });
+  const requests = ['a', 'b', 'c'].map(id => client.extract(guide, handle, id));
+  await assert.rejects(client.extract(guide, handle, 'd'));
+  for (const i of [2, 0, 1]) {
+    client.finish(handle);
+    assert.equal(popup.closed, false);
+    window.result(popup, 200, { documents: [{ ...document, name: i + '.png' }] }, { requestId: 'abc'[i] });
+    assert.equal((await requests[i]).name, i + '.png');
+  }
+  client.finish(handle);
+  assert.equal(popup.closed, true);
+});
+
+test('a later success does not mask an unconfirmed parallel request', async () => {
+  const window = fakeWindow();
+  const client = createExtractionClient(origin, window.page);
+  const { popup, handle } = await login(client, window, { desktop: true });
+  const a = client.extract(guide, handle, 'a');
+  const b = client.extract(guide, handle, 'b');
+  window.result(popup, 0, null, { requestId: 'a' });
+  await assert.rejects(a);
+  window.result(popup, 200, { documents: [document] }, { requestId: 'b' });
+  await b;
+  client.finish(handle);
+  assert.equal(popup.closed, false);
+});

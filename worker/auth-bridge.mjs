@@ -4,7 +4,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
   const opener = window.opener;
   const statusNode = document.getElementById('status');
   const headers = { Authorization: 'Bearer ' + token };
-  let processing = false;
+  const processing = new Set();
 
   function notify(data) {
     if (nonce && opener) opener.postMessage({ ...data, nonce }, target);
@@ -39,7 +39,8 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
   window.addEventListener('message', async function receive(event) {
     if (event.origin !== target || event.source !== opener || event.data?.nonce !== nonce) return;
     if (event.data.type === 'granitrans:confirmed') {
-      statusNode.textContent = 'Identidade e sessão confirmadas. Esta janela fecha automaticamente no fim da análise. Pode voltar à aplicação.';
+      statusNode.textContent = 'Identidade e sessão confirmadas. Pode minimizar esta janela, que fecha automaticamente no fim da análise.';
+      try { window.resizeTo(380, 210); } catch { /* Optional in installed PWAs. */ }
       try { opener.focus(); } catch { /* The browser decides whether to move focus. */ }
       return;
     }
@@ -48,7 +49,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
       statusNode.textContent = 'Não foi possível confirmar a sessão ou concluir a comunicação. Volte à aplicação para verificar a análise.';
       return;
     }
-    if (event.data.type === 'granitrans:finish' && !processing && Date.now() < expiresAt) {
+    if (event.data.type === 'granitrans:finish' && !processing.size && Date.now() < expiresAt) {
       window.removeEventListener('message', receive);
       statusNode.textContent = 'Identidade e sessão confirmadas. Pode fechar esta janela e voltar à aplicação.';
       return;
@@ -64,13 +65,17 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
       result(401, { error: 'A sessão expirou. Volte a autenticar-se.' });
       return;
     }
-    if (processing) {
+    // A replay of an in-flight desktop message shares its original reply. A
+    // second 409 with the same requestId would mask the real result in the app.
+    const key = requestId.toLowerCase();
+    if (event.data.desktop === true && processing.has(key)) return;
+    if (processing.has(key) || processing.size >= (event.data.desktop === true ? 3 : 1)) {
       result(409, { error: 'Já existe uma leitura em curso nesta sessão.' });
       return;
     }
     const type = /\.jpe?g$/iu.test(file.name) ? 'image/jpeg' : /\.png$/iu.test(file.name) ? 'image/png'
       : /\.pdf$/iu.test(file.name) ? 'application/pdf' : 'application/octet-stream';
-    processing = true;
+    processing.add(key);
     try {
       const response = await fetch('/extract', {
         method: 'POST',
@@ -92,7 +97,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
     } catch {
       result(0, null);
     } finally {
-      processing = false;
+      processing.delete(key);
     }
   });
   notify({ type: 'granitrans:session', expiresAt });

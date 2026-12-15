@@ -178,9 +178,11 @@ test('quota is enforced before a Responses API request; successful calls include
     const { instructions } = JSON.parse(request.body);
     assert.match(instructions, /Ignore the "Esp" column/u);
     assert.equal(instructions.includes('CLIENTE FINAL'), calls === 3);
+    assert.equal(instructions.includes('guideNumber'), calls === 3);
     return Response.json({
       status: 'completed',
       output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: JSON.stringify({
+        ...(calls === 3 ? { guideNumber: 'GT/00042' } : {}),
         loadingWarehouse: null, unloadingWarehouse: null, loadingDate: null,
         pages: [{ page: 1, lines: [], totals: [], issues: [] }], totals: [], issues: [],
       }) }] }],
@@ -222,9 +224,12 @@ test('quota is enforced before a Responses API request; successful calls include
   const bridgeAccepted = await handler(extractRequest({ ...auth, origin: worker }), { ...env, USAGE_QUOTA: quota(204) });
   assert.equal(bridgeAccepted.status, 200);
   assert.equal(bridgeAccepted.headers.get('Access-Control-Allow-Origin'), null);
+  assert.equal(Object.hasOwn((await bridgeAccepted.json()).documents[0], 'guideNumber'), false);
   assert.equal(calls, 2);
   const desktop = extractRequest({ ...auth, origin: worker });
   desktop.headers.set('X-Guide-Layout', 'desktop');
-  assert.equal((await handler(desktop, { ...env, USAGE_QUOTA: quota(204) })).status, 200);
+  const desktopAccepted = await handler(desktop, { ...env, USAGE_QUOTA: quota(204) });
+  assert.equal(desktopAccepted.status, 200);
+  assert.equal((await desktopAccepted.json()).documents[0].guideNumber, 'GT/00042');
   assert.equal(calls, 3);
 });

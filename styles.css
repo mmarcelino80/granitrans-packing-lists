@@ -110,6 +110,14 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   padding: 8px clamp(24px, 3.3vw, 52px);
 }
 
+.app-version {
+  margin-left: auto;
+  text-align: right;
+  font-size: 12px;
+  color: #606872;
+  font-variant-numeric: tabular-nums;
+}
+
 .brand-logo {
   display: block;
   flex: none;
@@ -711,6 +719,8 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
     scroll-padding-bottom: calc(76px + env(safe-area-inset-bottom));
   }
 
+  .app-version { display: none; }
+
   .site-header {
     border-bottom: 1px solid var(--line);
   }
@@ -1059,6 +1069,21 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .logistics-document button { justify-self: start; }
 .logistics-document-actions { display: grid; gap: inherit; }
 .logistics-results ul { padding-inline-start: 1.4rem; }
+.guide-numbers { min-width: 0; color: var(--muted); font-size: .9rem; }
+.guide-numbers summary { cursor: pointer; color: var(--accent-dark); font-weight: 600; }
+.guide-numbers label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(8rem, 40%);
+  gap: 12px;
+  align-items: center;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.guide-numbers input { font-variant-numeric: tabular-nums; color: var(--ink); }
+.logistics-document:has(.guide-numbers),
+.logistics-document:has(.guide-numbers) > * { min-width: 0; overflow-wrap: anywhere; }
+.date-help { display: none; }
+.desktop-pwa .logistics-mode .date-help { display: block; }
 
 .desktop-pwa .logistics-mode .desktop-only { display: inline; }
 .desktop-pwa .logistics-mode .mobile-only,
@@ -1112,9 +1137,11 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   }
 
   .logistics-mode .date-section {
-    max-width: 14rem;
     margin-top: 0;
   }
+
+  .logistics-mode .date-section input { max-width: 14rem; }
+  .logistics-mode .date-help { display: block; margin-top: 6px; }
 
   .logistics-mode .route-section { display: none; }
 

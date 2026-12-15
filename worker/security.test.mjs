@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 
-import { QuotaCounter, accessLogin, authenticate, reserveQuota, verifyAccessToken } from './security.mjs';
+import { quotaBinding } from './runtime-tests/fixtures.mjs';
+import { accessLogin, authenticate, reserveQuota, verifyAccessToken } from './security.mjs';
 
 const issuer = 'https://granitrans.cloudflareaccess.com';
 const now = Date.parse('2026-11-19T12:00:00Z');
@@ -204,27 +205,6 @@ test('standalone /auth prepares a verification without an opener nonce', async (
   assert.match(page.headers.get('Content-Security-Policy'), /connect-src 'self'/);
   await assert.rejects(accessLogin(new Request(domain + '/auth'), env, authDependencies), { status: 401 });
 });
-
-function quotaBinding(options, initial = []) {
-  const entries = new Map(initial);
-  let pending = Promise.resolve();
-  const storage = {
-    transaction(callback) {
-      const result = pending.then(() => callback({
-        get: async key => structuredClone(entries.get(key)),
-        put: async (key, value) => entries.set(key, structuredClone(value)),
-      }));
-      pending = result.catch(() => {});
-      return result;
-    },
-  };
-  const instance = new QuotaCounter({ storage }, options);
-  const binding = {
-    idFromName: name => name,
-    get: () => ({ fetch: (url, init) => instance.fetch(new Request(url, init)) }),
-  };
-  return { entries, binding };
-}
 
 function attempt(documentId = 'a'.repeat(64), requestId = crypto.randomUUID()) {
   return { documentId, requestId };

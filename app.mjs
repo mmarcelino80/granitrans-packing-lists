@@ -41,6 +41,7 @@ let emptyDate = localDateValue();
 const safeRetryWindow = 24 * 60 * 60 * 1000;
 let extractionClient;
 let logistics;
+let desktopDate = '';
 if (extractionWorkerUrl) {
   ui['analysis-actions'].hidden = false;
   try {
@@ -393,7 +394,10 @@ async function shareDocument() {
 
 ui.date.value = emptyDate;
 ui.introduction.value = DEFAULT_INTRODUCTION;
-ui.date.addEventListener('input', refreshDocument);
+ui.date.addEventListener('input', () => {
+  if (logistics && !small.matches) desktopDate = ui.date.value;
+  refreshDocument();
+});
 ui.introduction.addEventListener('input', refreshDocument);
 
 for (const button of document.querySelectorAll('[data-destination]')) {
@@ -629,13 +633,20 @@ ui['analyze-guides'].addEventListener('click', async () => {
   setMessage(ui['analysis-status'], 'A analisar as guias selecionadas…');
   const desktop = Boolean(logistics) && !small.matches;
   let token;
+  const started = performance.now();
+  let loginMs;
+  const timings = [];
   try {
     token = await extractionClient.login({ desktop });
+    loginMs = performance.now() - started;
     const selected = (file) => state.guides.includes(file);
     const ready = new Map();
     const failures = new Map();
     const existing = new Set(state.review?.documents.map(({ id }) => id));
     let skipped = false;
+    // Hash in selection order. Identical attachments share one attempt, even
+    // when the first reply is still in flight or an earlier request failed.
+    const groups = new Map();
     for (const file of files) {
       if (!selected(file)) continue;
       let id;
@@ -649,11 +660,24 @@ ui['analyze-guides'].addEventListener('click', async () => {
           skipped = true;
           continue;
         }
-        if (failures.has(id)) {
-          failures.get(id).files.push(file);
-          skipped = true;
-          continue;
-        }
+        if (groups.has(id)) skipped = true;
+        else groups.set(id, []);
+        groups.get(id).push(file);
+      } catch (error) {
+        failures.set(file, { files: [file], message: error.message });
+      }
+    }
+    const queue = [...groups];
+    let cursor = 0;
+    let done = 0;
+    function progress() {
+      if (desktop) setMessage(ui['analysis-status'], 'A analisar guias… ' + done + ' de ' + queue.length + ' processadas.');
+    }
+    async function processGroup(index) {
+      const [id, copies] = queue[index];
+      const file = copies.find(selected);
+      if (!file) return;
+      try {
         let document = state.completedGuides.get(id);
         if (!document) {
           const attempt = state.guideAttempts.get(id) ?? { id: crypto.randomUUID(), startedAt: Date.now() };
@@ -662,29 +686,42 @@ ui['analyze-guides'].addEventListener('click', async () => {
             throw new Error('Não foi possível confirmar a tentativa anterior. Confira esta guia manualmente.');
           }
           state.guideAttempts.set(id, attempt);
-          document = await extractionClient.extract(file, token, attempt.id);
+          const sent = performance.now();
+          try {
+            document = await extractionClient.extract(file, token, attempt.id);
+          } finally {
+            timings[index] = Math.round(performance.now() - sent);
+          }
           if (document?.id !== id) throw new Error('A resposta não corresponde à guia selecionada.');
           state.completedGuides.set(id, document);
           state.guideAttempts.delete(id);
         }
-        if (ready.has(id)) skipped = true;
-        else ready.set(id, { document, files: [] });
-        ready.get(id).files.push(file);
+        ready.set(id, { document, files: copies });
       } catch (error) {
         const attempt = state.guideAttempts.get(id);
         if (attempt && error?.alreadyAccepted) attempt.unavailable = error.message;
         if (attempt && error?.canStartNewAttempt) state.guideAttempts.delete(id);
-        failures.set(id ?? file, {
-          files: [file],
+        failures.set(id, {
+          files: copies,
           message: error instanceof Error ? error.message : 'Não foi possível analisar a guia.',
         });
       }
     }
-    const documents = [...ready.values()].filter(({ files }) => files.some(selected)).map(({ document }) => document);
+    async function consume() {
+      while (cursor < queue.length) {
+        await processGroup(cursor++);
+        done++;
+        progress();
+      }
+    }
+    progress();
+    await Promise.all(Array.from({ length: Math.min(queue.length, desktop ? 3 : 1) }, consume));
+    const ordered = queue.map(([id]) => ready.get(id)).filter(Boolean);
+    const documents = ordered.filter(({ files }) => files.some(selected)).map(({ document }) => document);
     const pending = [...failures.values()].filter(({ files }) => files.some(selected));
     state.failedAnalysis = pending.length > 0;
     if (logistics) {
-      logistics.receive([...ready.values()]);
+      logistics.receive(ordered);
     } else if (documents.length) {
       const firstReview = !state.review;
       if (firstReview) state.review = prepareReview({ documents }, state.route);
@@ -698,6 +735,14 @@ ui['analyze-guides'].addEventListener('click', async () => {
     } else if (pending.length) {
       const detail = pending.map(({ files, message }) => `${files.find(selected).name}: ${message}`).join(' ');
       status = `Guias por concluir: ${pending.length}. ${detail}`;
+    }
+    if (desktop && timings.length) {
+      const total = performance.now() - started;
+      status += ' Tempo total ' + (total / 1000).toFixed(1).replace('.', ',') + ' s.';
+      // Numeric diagnostics only, in memory for this page. No content or identifiers.
+      performance.clearMeasures('granitrans-analysis');
+      performance.measure('granitrans-analysis', { start: started, duration: total,
+        detail: { loginMs: Math.round(loginMs), requestMs: timings } });
     }
     setMessage(ui['analysis-status'], skipped ? `${status} As cópias idênticas e as guias já importadas foram ignoradas.` : status);
   } catch (error) {
@@ -768,7 +813,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
     ui.approve.closest('.document-actions'), document.querySelector('.mobile-nav')]) node.remove();
   ui.preview.replaceWith(container);
   logistics = createLogisticsUI(container, () => ({
-    route: state.route, guides: state.guides, date: ui.date.value, busy: state.analyzing,
+    route: state.route, guides: state.guides, date: ui.date.value, desktopDate, busy: state.analyzing,
   }));
   ui['guides-processing-note'].textContent = 'Adicione as guias e selecione Analisar guias.';
 }

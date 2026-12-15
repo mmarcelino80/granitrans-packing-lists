@@ -375,3 +375,65 @@ test('rejects malformed API JSON and non-JSON content without exposing them', as
     );
   }
 });
+
+test('desktop reads a single official identifier verbatim for all pages without changing the mobile schema', async () => {
+  const pdf = { ...image, name: 'guia-987654.pdf', mimeType: 'application/pdf', bytes: await samplePdf(2) };
+  for (const guideNumber of ['0000123', 'GT sA / 00042-1', 'A  001.042/26', 'ABC', 'N/A-001', null]) {
+    const data = { ...documentResult(2), guideNumber };
+    const result = await extractDocument(pdf, {
+      apiKey: testSecret, desktop: true,
+      fetcher: async (_, options) => {
+        const { instructions, text, model, store, reasoning } = JSON.parse(options.body);
+        assert.equal(model, 'gpt-6-luna');
+        assert.equal(store, false);
+        assert.equal(reasoning.effort, 'medium');
+        assert.equal(text.format.strict, true);
+        assert.deepEqual(text.format.schema.properties.guideNumber, { type: ['string', 'null'] });
+        assert(text.format.schema.required.includes('guideNumber'));
+        assert.match(instructions, /official guide number field/u);
+        assert.match(instructions, /leading zeros/u);
+        assert.match(instructions, /filename, page number, customer, article, lot, order or reference number/u);
+        assert(!options.body.includes(pdf.name));
+        return respond(data);
+      },
+    });
+    assert.deepEqual(result, { id: pdf.id, name: pdf.name, ...data });
+  }
+});
+
+test('uncertain desktop numbers become null without losing materials or guessing from other fields', async () => {
+  const read = (data) => extractDocument(image, { apiKey: testSecret, desktop: true, fetcher: async () => respond(data) });
+  for (const reason of ['missing', 'illegible', 'ambiguous', 'conflicting']) {
+    const issue = { field: 'guideNumber', reason, detail: 'Número por confirmar.' };
+    const data = { ...documentResult(), guideNumber: reason === 'missing' ? null : '0009' };
+    if (reason === 'conflicting') data.pages[0].issues.push(issue);
+    else data.issues.push(issue);
+    const result = await read(data);
+    assert.equal(result.guideNumber, null);
+    assert.deepEqual(result.pages, data.pages);
+    assert.deepEqual(result.issues, data.issues);
+  }
+  for (const guideNumber of [
+    '', '  ', '—', '0?42', 'A\nB', '00\uFFFD', 'N/A', 'n.d.', 'null', 'undefined', '[Guia por confirmar]',
+    'ilegível', 'desconhecido', 'sem  número', '  EM FALTA ', 'não identificado', 'Nao disponivel', 'por confirmar',
+  ]) {
+    assert.equal((await read({ ...documentResult(), guideNumber })).guideNumber, null);
+  }
+  for (const guideNumber of [undefined, 123, ['001'], { value: '01' }]) {
+    await assert.rejects(read({ ...documentResult(), guideNumber }), problem('invalid_extraction', 502));
+  }
+});
+
+test('desktop trial isolates low effort and factory routing from the default and mobile', async () => {
+  for (const [desktop, trialEffort, expected] of [[true, 'low', 'low'], [true, undefined, 'medium'], [false, 'low', 'medium']]) {
+    await extractDocument(image, { apiKey: testSecret, desktop, trialEffort, fetcher: async (_, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.reasoning.effort, expected);
+      assert.equal(body.instructions.includes('separate factory warehouse'), desktop);
+      assert.equal(body.instructions.includes('not a row destination'), !desktop);
+      assert.equal(body.store, false);
+      assert.equal(body.instructions.includes('guideNumber'), desktop);
+      return respond(desktop ? { ...documentResult(), guideNumber: null } : documentResult());
+    } });
+  }
+});
