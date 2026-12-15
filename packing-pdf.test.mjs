@@ -83,3 +83,20 @@ test('long multilingual paragraphs wrap on A4 without clipping or losing rows ac
     assert.ok(Number(top) >= 42 && Number(bottom) <= 799.89, `Text exceeded the vertical margins: ${top}–${bottom}`);
   }
 });
+
+test('desktop origin stays with its destination and first material at a page break', async (t) => {
+  const prior = Array.from({ length: 32 }, (_, i) => (i + 1) + ' ch Pedra');
+  const group = ['De LOULÉ', '', 'Para Logística:', '1 ch Granito (RISCADA)'];
+  const pdf = await toPDF('PACKING LIST - Descarga em Negrais', [...prior, '', ...group].join('\n'));
+  const output = extract(t, pdf, '-raw');
+  if (output === undefined) return;
+  const pages = output.split('\f').filter((page) => page.trim());
+  assert.equal(pages.length, 2);
+  assert.equal(normalized(pages[1]), normalized(group.join(' ')));
+  const bounds = extract(t, pdf, '-bbox');
+  for (const [label, left] of [['LOULÉ', 43], ['Para', 58], ['Granito', 58]]) {
+    const word = [...bounds.matchAll(/<word xMin="([\d.]+)" [^>]+>([^<]+)<\/word>/gu)]
+      .find(([, , text]) => text === label);
+    assert.ok(word && Number(word[1]) >= left);
+  }
+});

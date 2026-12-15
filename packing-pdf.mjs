@@ -12,17 +12,17 @@ async function localAsset(name) {
   return response.arrayBuffer();
 }
 
-function* wrapRow(text, font, size) {
+function* wrapRow(text, font, size, width) {
   let line = '';
   for (const word of text.match(/[^ ]+ *| +/gu) ?? []) {
-    if (line && font.widthOfTextAtSize(line + word, size) > TEXT_WIDTH) {
+    if (line && font.widthOfTextAtSize(line + word, size) > width) {
       yield line;
       line = '';
     }
     // Very long references can run across multiple lines within the page.
-    if (font.widthOfTextAtSize(word, size) > TEXT_WIDTH) {
+    if (font.widthOfTextAtSize(word, size) > width) {
       for (const character of word) {
-        if (line && font.widthOfTextAtSize(line + character, size) > TEXT_WIDTH) {
+        if (line && font.widthOfTextAtSize(line + character, size) > width) {
           yield line;
           line = '';
         }
@@ -53,41 +53,76 @@ export async function packingPDF(title, text, { logo, fonts } = {}) {
   const regularGlyphs = new Set(regular.getCharacterSet());
   const boldGlyphs = new Set(bold.getCharacterSet());
 
-  let page;
-  let y;
-  function addPage(first) {
-    page = pdf.addPage(PAGE_SIZE);
-    y = PAGE_SIZE[1] - MARGIN - 11;
-    if (first) {
-      const dimensions = mark.scaleToFit(180, 44);
-      page.drawImage(mark, { ...dimensions, x: MARGIN, y: y - dimensions.height });
-      y -= dimensions.height + 30;
-    }
-  }
-  function drawRow(value, font, fontSize) {
+  const black = rgb(0.08, 0.08, 0.08);
+  const red = rgb(150 / 255, 2 / 255, 11 / 255);
+  const indent = 15;
+  const styles = {
+    title: { font: bold, size: 19, step: 25 },
+    date: { font: regular, size: 10.7, step: 19 },
+    origin: { font: bold, size: 15, step: 20, color: red },
+    destination: { font: bold, size: 12, step: 19, inset: indent },
+    material: { font: regular, size: 10.7, step: 19, inset: indent },
+  };
+
+  // Style only the approved text. Preserve free edits and the original order.
+  const rows = [];
+  function append(value, kind, gap = 0) {
     const row = value.normalize('NFC').replaceAll('\t', '    ');
+    const { font, size, step, inset = 0, color = black } = styles[kind];
     const glyphs = font === bold ? boldGlyphs : regularGlyphs;
     for (const character of row) {
       if (!glyphs.has(character.codePointAt(0))) throw new RangeError('O texto contém um carácter sem representação no PDF.');
     }
-    for (const line of wrapRow(row, font, fontSize)) {
-      if (line.trim()) {
-        if (y < MARGIN + fontSize) addPage(false);
-        page.drawText(line, { font, size: fontSize, x: MARGIN, y, color: rgb(0, 0, 0) });
-      }
-      y -= fontSize + 5;
-    }
+    const lines = [...wrapRow(row, font, size, TEXT_WIDTH - inset)];
+    rows.push({ kind, lines, gap, font, size, step, inset, color });
   }
 
-  addPage(true);
-  for (const line of title.split(ROW_BREAK)) drawRow(line, bold, 16);
-  y -= 7;
+  for (const line of title.split(ROW_BREAK)) append(line, 'title');
+  let space = 0;
   for (const row of text.split(ROW_BREAK)) {
-    const origin = /^De \S/iu.test(row);
-    const destination = /^(?:Para |Pour |-)[^:]+:$/u.test(row);
-    // Reserve room for the headings and the first line of the group.
-    if ((origin && y < MARGIN + 61) || (destination && y < MARGIN + 26)) addPage(false);
-    drawRow(row, origin || destination ? bold : regular, origin ? 11 : 10);
+    if (!row.trim()) {
+      space += 11;
+      continue;
+    }
+    const kind = /^De \S/iu.test(row) ? 'origin'
+      : /^(?:Para |Pour |-)[^:]+:$/u.test(row) ? 'destination'
+      : /^(?:Data de carga|Fecha de carga)(?: \/ Date de chargement)?:/u.test(row) ? 'date'
+      : 'material';
+    const previous = rows.at(-1)?.kind;
+    const gap = previous === 'title' ? 14 : kind === 'origin' ? 24 : kind === 'destination' ? 10 : 0;
+    append(row, kind, Math.max(space, gap));
+    space = 0;
+  }
+
+  let page = pdf.addPage(PAGE_SIZE);
+  const dimensions = mark.scaleToFit(156, 42);
+  page.drawImage(mark, { ...dimensions, x: MARGIN, y: PAGE_SIZE[1] - MARGIN - dimensions.height });
+  let y = PAGE_SIZE[1] - MARGIN - dimensions.height - 41;
+  for (const [index, row] of rows.entries()) {
+    const { kind, lines, gap, font, size, step, inset, color } = row;
+    y -= gap;
+    // Keep headings with the first material, including wrapped destinations.
+    let reserve = size;
+    if (kind === 'origin' || kind === 'destination') {
+      reserve = (lines.length - 1) * step + size;
+      let previous = row;
+      for (let next = index + 1; next < rows.length; next++) {
+        const following = rows[next];
+        reserve += previous.step - previous.size + following.gap + following.size;
+        if (following.kind !== 'destination') break;
+        reserve += (following.lines.length - 1) * following.step;
+        previous = following;
+      }
+    }
+    for (const line of lines) {
+      if (y < MARGIN + reserve) {
+        page = pdf.addPage(PAGE_SIZE);
+        y = PAGE_SIZE[1] - MARGIN - size - 4;
+      }
+      if (line.trim()) page.drawText(line, { font, size, x: MARGIN + inset, y, color });
+      y -= step;
+      reserve = size;
+    }
   }
   pdf.setTitle(title.normalize('NFC'));
   return pdf.save();
