@@ -22,7 +22,7 @@ class PublishedAppTests(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def open_copy(self, origin=ORIGIN, scope=SCOPE, entry=""):
-        context = self.browser.new_context(service_workers="block")
+        context = self.browser.new_context(service_workers="block", offline=True)
         self.addCleanup(context.close)
         requests = []
         index_url = origin + scope
@@ -111,6 +111,7 @@ class PublishedAppTests(unittest.TestCase):
         expect(page.get_by_text("Adicionar fotografias ou ficheiros")).to_be_visible()
         expect(page.locator("#upload-target kbd")).to_be_hidden()
         expect(page.locator(".capture-button")).to_be_visible()
+        expect(page.locator("#new-packing-list")).to_be_hidden()
 
     def test_narrow_windows_pwa_keeps_the_desktop_workflow_and_icon(self):
         page, _ = self.open_copy()
@@ -122,6 +123,7 @@ class PublishedAppTests(unittest.TestCase):
         """)
         page.reload()
         expect(page.locator("#upload-target kbd")).to_be_visible()
+        self.assert_new_list_layout(page)
         expect(page.locator(".route-section")).to_be_hidden()
         expect(page.locator("link[rel=manifest]")).to_have_attribute("href", "./manifest.webmanifest")
         page.evaluate("""() => {
@@ -130,3 +132,85 @@ class PublishedAppTests(unittest.TestCase):
             document.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, cancelable:true}));
         }""")
         expect(page.locator("#file-list .file-name")).to_have_text("Guia-001.png")
+
+    def assert_new_list_layout(self, page):
+        button = page.locator("#new-packing-list")
+        expect(button).to_be_visible()
+        expect(button).to_have_text("Novo Packing List")
+        date, action = page.locator("#date").bounding_box(), button.bounding_box()
+        self.assertGreaterEqual(action["x"], date["x"] + date["width"])
+        self.assertAlmostEqual(action["y"], date["y"], delta=1)
+        self.assertAlmostEqual(action["height"], date["height"], delta=1)
+        self.assertLessEqual(action["x"] + action["width"], page.viewport_size["width"])
+        for prop in ("border-top-color", "color"):
+            expect(button).to_have_css(prop, "rgb(150, 2, 11)")
+        expect(button).to_have_css("background-color", "rgb(255, 255, 255)")
+
+    def test_new_packing_list_empty_date_and_keyboard_cancel(self):
+        page, requests = self.open_copy()
+        for width in (861, 960, 1024, 1366, 1920):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 900})
+                self.assert_new_list_layout(page)
+        button = page.locator("#new-packing-list")
+        date = page.locator("#date")
+        modal = page.locator("#new-list-dialog")
+        button.click()
+        expect(modal).to_be_hidden()
+        expect(date).to_be_focused()
+        date.fill("2026-12-15")
+        button.click()
+        expect(modal).to_be_visible()
+        expect(modal).to_have_accessible_name("Pretende iniciar um novo Packing List?")
+        expect(modal).to_have_accessible_description("As guias e as alterações atuais serão eliminadas.")
+        expect(modal.get_by_role("button", name="Cancelar")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(modal).to_be_hidden()
+        expect(date).to_have_value("2026-12-15")
+        button.click()
+        modal.get_by_role("button", name="Novo Packing List").click()
+        expect(date).to_have_value("")
+        expect(date).to_be_focused()
+        self.assertEqual(requests, [])
+
+    def test_new_packing_list_files_paste_and_mobile_transition(self):
+        page, requests = self.open_copy()
+        button = page.locator("#new-packing-list")
+        modal = page.locator("#new-list-dialog")
+        files = page.locator("#file-list .file-name")
+        paste = """() => {
+            const data = new DataTransfer();
+            data.items.add(new File(['fixture'], 'image.png', {type:'image/png'}));
+            document.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, cancelable:true}));
+        }"""
+        page.locator("#guides").set_input_files([
+            {"name": "guia.pdf", "mimeType": "application/pdf", "buffer": b"synthetic"},
+            {"name": "erro.txt", "mimeType": "text/plain", "buffer": b"unsupported"},
+        ])
+        button.click()
+        expect(modal).to_be_visible()
+        page.evaluate(paste)
+        modal.get_by_role("button", name="Cancelar").click()
+        expect(files).to_have_text(["guia.pdf"])
+        expect(page.locator("#file-error")).to_contain_text("erro.txt")
+        page.evaluate(paste)
+        button.click()
+        modal.get_by_role("button", name="Cancelar").click()
+        page.evaluate(paste)
+        expect(files).to_have_text(["guia.pdf", "Guia-001.png", "Guia-002.png"])
+        button.click()
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(button).to_be_hidden()
+        expect(modal).to_be_hidden()
+        page.locator("#confirm-new-list").dispatch_event("click")
+        expect(files).to_have_count(3)
+        page.set_viewport_size({"width": 1280, "height": 844})
+        button.click()
+        modal.get_by_role("button", name="Novo Packing List").click()
+        expect(files).to_have_count(0)
+        expect(page.locator("#file-error")).to_be_empty()
+        expect(page.locator("#analyze-guides")).to_be_disabled()
+        expect(page.locator("#analysis-timer")).to_be_hidden()
+        page.evaluate(paste)
+        expect(files).to_have_text(["Guia-001.png"])
+        self.assertEqual(requests, [])

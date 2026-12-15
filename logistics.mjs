@@ -3,6 +3,7 @@ import { prepareReview, reviewTotals } from './review.mjs';
 import { canonicalLogisticsUnit, translateLogisticsText, translateLogisticsUnit } from './logistics-terms.mjs';
 import { desktopMaterials, desktopTotalsWarnings, normalizeDesktopMaterial } from './desktop-materials.mjs';
 import { desktopDestination } from './desktop-destinations.mjs';
+import { matchCatalogArticle } from './catalog-match.mjs';
 import {
   combinedLabel, FRENCH_WAREHOUSES, MOBILE_WAREHOUSE_NAMES, warehouse, warehouseInfo, WAREHOUSES,
 } from './worker/warehouses.mjs';
@@ -197,7 +198,9 @@ function disputedField(guide, field) {
 
 // Resolve the exact same physical rows for totals, warning generation and printing.
 // Keep the original reading in memory for tracing a group back to its source.
-function normalizeGuide(guide, unloading) {
+function normalizeGuide(guide, unloading, catalog) {
+  const uncertainCode = ({ issues }) => issues.some(({ field }) => field === 'articleCode');
+  const available = uncertainCode(guide) ? null : catalog;
   function totals(items) {
     return items.map((item) => {
       if (item.scope !== 'destination') return item;
@@ -210,14 +213,16 @@ function normalizeGuide(guide, unloading) {
     pages: guide.pages.map((page) => ({
       ...page, totals: totals(page.totals),
       lines: page.lines.map((source, index) => {
-        const row = normalizeDesktopMaterial(desktopDestination(source, unloading));
+        const routed = desktopDestination(source, unloading);
+        const matched = matchCatalogArticle(routed, available && !uncertainCode(page) ? available : null);
+        const row = normalizeDesktopMaterial(matched);
         return { ...row, original: source, lineNumber: index + 1, unloadingWarehouse: unloading.id };
       }),
     })),
   };
 }
 
-export function organizeGuides(documents, { mobile = false, route = [], date = '', desktopDate = '' } = {}) {
+export function organizeGuides(documents, { mobile = false, route = [], date = '', desktopDate = '', catalog } = {}) {
   const groups = new Map();
   const blocked = [];
   const sourceIds = new Set();
@@ -241,7 +246,7 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
     const group = groups.get(unload);
     if (!mobile) {
       group.unloadingLabel = combinedLabel(group.unloadingLabel, unloading.label);
-      guide = normalizeGuide(original, unloading);
+      guide = normalizeGuide(original, unloading, catalog);
     }
     const { warnings } = group;
     group.guideIds.push(guide.id);

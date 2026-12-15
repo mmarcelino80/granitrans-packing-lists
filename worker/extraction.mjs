@@ -271,20 +271,27 @@ const line = record({
   notes: nullableText,
   issues,
 });
+function pagesWith(row) {
+  return list(record({
+    page: { type: 'integer' },
+    lines: list(row),
+    totals: list(total),
+    issues,
+  }));
+}
 const extractionSchema = record({
   loadingWarehouse: nullableText,
   unloadingWarehouse: nullableText,
   loadingDate: nullableText,
-  pages: list(record({
-    page: { type: 'integer' },
-    lines: list(line),
-    totals: list(total),
-    issues,
-  })),
+  pages: pagesWith(line),
   totals: list(total),
   issues,
 });
-const desktopSchema = record({ guideNumber: nullableText, ...extractionSchema.properties });
+const desktopSchema = record({
+  guideNumber: nullableText,
+  ...extractionSchema.properties,
+  pages: pagesWith(record({ ...line.properties, articleCode: nullableText })),
+});
 const missingGuideNumber = /^(?:n\s*\/\s*a|n\.d\.|\[guia por confirmar\]|null|undefined|ileg[íi]vel|ausente|desconhecido|sem n[úu]mero|em falta|por confirmar|n[ãa]o (?:identificado|dispon[íi]vel|indicado|leg[íi]vel|consta|aplic[áa]vel))$/iu;
 
 const guideInstructions = `Extract shipping material rows only from the supplied Granitrans loading guide.
@@ -303,6 +310,7 @@ Use null for absent, illegible, conflicting or uncertain values. Report uncertai
 const desktopInstructions = `${guideInstructions}
 Keep identical rows separate. Join wrapped Designação lines to their own row. Preserve accents and wording; never guess, translate or correct.
 Copy guideNumber exactly from the official guide number field, including leading zeros, case, series, spaces and separators. Never use a filename, page number, customer, article, lot, order or reference number.
+Copy articleCode verbatim only from this row's “Código” column. Preserve leading zeros, case, spaces and symbols. Never complete it or swap 0/O, 1/I, 1/L, 5/S, 8/B or 2/Z. Missing or uncertain: null without issue. Never use guide, customer, AT, lot, order, tax or vehicle IDs, thickness, quantity or commercial references. Keep it separate from the full Designação and notes.
 Read loadingWarehouse and unloadingWarehouse only from Local de Carga and Local de Descarga respectively, never transfer headings, addresses or each other. Read loadingDate as YYYY-MM-DD. Flag missing or uncertain document identifiers, dates and physical warehouses.
 Warehouses: ${DESKTOP_WAREHOUSE_NAMES.join(', ')}. Valence and Lyon identify one site; keep whichever name(s) appear. Logística is a separate factory warehouse from Negrais, valid as origin, unloading, transfer or final destination even without notes.
 Read destination only from explicit article routing anywhere (Destino, Destination, Destino final, Para). Prefer an explicit onward warehouse. Never route by customer, address, brand or treatment. Even "Destino: França" means a FRANÇA note only; keep any actual warehouse. No explicit destination: null without issue. Unknown, unreadable or conflicting routes: flag destination and keep legible routing text in notes.
@@ -311,14 +319,19 @@ Use Qnt for physical slab quantity including encosto. Chapa, Chapas, CH and CHS 
 Separate client code, unloadingLocation, destination and notes from the product. Keep notes once, semicolon-separated: explicit STOCK, ENCOMENDA, COMMANDE, COMANDE, PEDIDO for orders, CLIENTE FINAL with name, damage, preparation and treatments including ESCOVAR and repairs. Never infer STOCK. Absent client: null without issue. Incomplete or unreadable customer, final name or order: keep legible labels and flag client.
 Use null for absent or doubtful values and [] for empty lists. Report each real doubt once in issues on the affected row, page or document with the exact field key, reason and brief detail in European Portuguese.`;
 
-function documentInput(bytes, mimeType) {
+function chunkedBase64(bytes) {
   // The chunk size is a multiple of three, so only the final Base64 chunk has padding.
   const chunkSize = 24 * 1024;
   const chunks = [];
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
     chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
   }
-  const dataUrl = `data:${mimeType};base64,${chunks.join('')}`;
+  return chunks.join('');
+}
+
+function documentInput(bytes, mimeType, desktop) {
+  const encoded = desktop && typeof bytes.toBase64 === 'function' ? bytes.toBase64() : chunkedBase64(bytes);
+  const dataUrl = `data:${mimeType};base64,${encoded}`;
   return mimeType === 'application/pdf'
     ? { type: 'input_file', filename: 'guia.pdf', file_data: dataUrl }
     : { type: 'input_image', image_url: dataUrl, detail: 'original' };
@@ -338,6 +351,27 @@ function matchesSchema(value, schema) {
       return Number.isSafeInteger(value);
     default:
       return typeof value === 'string' && value.length <= MAX_FIELD_LENGTH && (!schema.enum || schema.enum.includes(value));
+  }
+}
+
+// A doubtful article code disables only the optional lookup. Older desktop
+// clients would turn any issue left here into a manual review of the material.
+function discardDoubtfulCodes(data) {
+  const takeCodeIssue = (source) => {
+    const count = source.issues.length;
+    if (!count) return false;
+    source.issues = source.issues.filter(({ field }) => field !== 'articleCode');
+    return source.issues.length !== count;
+  };
+  const documentIssue = takeCodeIssue(data);
+  for (const page of data.pages) {
+    const pageIssue = takeCodeIssue(page);
+    for (const row of page.lines) {
+      if (takeCodeIssue(row) || pageIssue || documentIssue || !row.articleCode?.trim()
+          || /[\p{Cc}\p{Zl}\p{Zp}?\uFFFD]/u.test(row.articleCode)) {
+        row.articleCode = null;
+      }
+    }
   }
 }
 
@@ -381,6 +415,7 @@ function parseDocument(responseBody, expectedPages, schema) {
       data.guideNumber = null;
     }
   }
+  if (schema === desktopSchema) discardDoubtfulCodes(data);
   return data;
 }
 
@@ -399,7 +434,7 @@ export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, f
       role: 'user',
       content: [
         { type: 'input_text', text: `Esta guia tem ${expectedPages} página(s). Devolva uma secção por cada página.` },
-        documentInput(bytes, mimeType),
+        documentInput(bytes, mimeType, desktop),
       ],
     }],
     text: { format: { type: 'json_schema', name: 'packing_list_guide', strict: true, schema } },

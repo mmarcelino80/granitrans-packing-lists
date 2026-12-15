@@ -110,14 +110,14 @@ export function createLogisticsUI(container, context) {
   }).observe(cards);
 
   function render() {
-    const { route, date, desktopDate, guides, busy } = context();
+    const { route, date, desktopDate, guides, busy, catalog } = context();
     for (const file of files.keys()) if (!guides.includes(file)) files.delete(file);
     const mobile = small.matches;
     const received = mobile ? [...files.values()] : guides.map((file) => files.get(file)).filter(Boolean);
     const unique = new Map(received.map((doc) => [doc.id, doc]));
     for (const id of corrections.keys()) if (!unique.has(id)) corrections.delete(id);
     const documents = [...unique.values()];
-    const { results, blocked } = organizeGuides(documents, { mobile, route, date, desktopDate });
+    const { results, blocked } = organizeGuides(documents, { mobile, route, date, desktopDate, catalog });
     const plans = mobile ? results.map((result) => ({ results: [result] })) : desktopPDFPlans(results);
     const layout = mobile ? 'mobile:' : 'desktop:';
     const getDraft = (result) => drafts.get(layout + result.unloading);
@@ -205,6 +205,7 @@ export function createLogisticsUI(container, context) {
         save.className = 'primary';
         output.value = draft.text;
         output.spellcheck = false;
+        output.translate = false;
         output.setAttribute('aria-label', 'Texto · ' + title);
         output.addEventListener('input', () => {
           draft.text = output.value;
@@ -257,7 +258,7 @@ export function createLogisticsUI(container, context) {
             download(bytes, pdf.fileName, 'application/pdf');
           }
         } catch {
-          status.textContent = 'Não foi possível gerar o PDF. Verifique os caracteres do texto.';
+          if (cards.contains(card)) status.textContent = 'Não foi possível gerar o PDF. Verifique os caracteres do texto.';
         } finally {
           exporting = false;
           if (cards.contains(card)) updateButtons();
@@ -268,6 +269,15 @@ export function createLogisticsUI(container, context) {
       actions.append(approve);
       if (last) actions.append(save);
       card.append(output);
+      if (!mobile && draft.stale && draft.text !== text) {
+        const comparison = make('details', '');
+        comparison.className = 'review-comparison';
+        const proposal = make('pre', text);
+        proposal.translate = false;
+        comparison.append(make('summary', 'Comparar com o texto recalculado'), proposal);
+        card.append(comparison);
+        updates.push(() => { comparison.hidden = !draft.stale; });
+      }
       if (!mobile) card.append(issue);
       card.append(reconcile, confirm, actions);
       if (mobile) card.append(share, attachment);

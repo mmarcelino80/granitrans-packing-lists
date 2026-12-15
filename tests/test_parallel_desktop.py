@@ -32,6 +32,8 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         self.files = [{"name": f["name"], "mimeType": f["type"], "buffer": base64.b64decode(f["base64"])}
                       for f in config["files"]]
         self.hold_login = False
+        self.drop_result = False
+        self.worker_calls = []
         pw = await async_playwright().start()
         self.addAsyncCleanup(pw.stop)
         self.browser = await pw.chromium.launch(
@@ -66,6 +68,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
             if name in APP_FILES:
                 return await route.fulfill(content_type=APP_FILES[name], body=(ROOT / name).read_bytes())
         if origin == self.config["worker"] and url.path in ("/auth", "/session-check", "/extract"):
+            self.worker_calls.append(url.path)
             if self.hold_login and url.path == "/auth":
                 return await route.fulfill(content_type="text/html", body="<p>Waiting for authentication</p>")
             headers = {key: value for key, value in (await request.all_headers()).items()
@@ -74,6 +77,9 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
             status, received, body = await asyncio.to_thread(
                 self.local, path, request.method, request.post_data_buffer, headers,
             )
+            if self.drop_result and url.path == "/extract" and status == 200:
+                self.drop_result = False
+                return await route.abort()
             return await route.fulfill(status=status, headers={
                 k: v for k, v in received.items()
                 if k.lower() not in ("connection", "transfer-encoding", "keep-alive", "date")
@@ -125,6 +131,134 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         else:
             self.assertNotIn("Média", status)
         return metrics
+
+    async def reset_list(self, page):
+        await page.locator("#new-packing-list").click()
+        await page.locator("#confirm-new-list").click()
+        await expect(page.locator("#new-list-dialog")).to_be_hidden()
+        await expect(page.locator("#date")).to_have_value("")
+        await expect(page.locator("#file-list li, .logistics-document, .logistics-global-notices li")).to_have_count(0)
+        await expect(page.locator("#analysis-status")).to_be_empty()
+        await expect(page.locator("#analysis-timer")).to_be_hidden()
+        await expect(page.locator("#analysis-time")).to_be_empty()
+        await expect(page.locator("#analyze-guides")).to_be_disabled()
+        self.assertEqual(await page.evaluate("performance.getEntriesByName('granitrans-analysis').length"), 0)
+        self.assertEqual(await page.evaluate("running.size"), 0)
+
+    async def analyze_file(self, page, file):
+        await page.locator("#guides").set_input_files(file)
+        await page.locator("#analyze-guides").click()
+        await expect(page.locator("#analyze-guides")).to_be_enabled(timeout=15000)
+
+    async def test_new_list_after_approval_clears_edits_and_preserves_pdf_session_and_quota(self):
+        page = await self.open_app()
+        await self.context.add_cookies([{
+            "name": "CF_Authorization", "url": self.config["worker"], "value": "offline-only", "httpOnly": True,
+        }])
+        await page.evaluate("""() => {
+            window.samePage = true;
+            localStorage.setItem('test-setting', 'unchanged');
+            // Move only this page's first analysis back in time. Keep real popup and Worker clocks.
+            window.realNow = Date.now;
+            Date.now = () => realNow() - 86401000;
+        }""")
+        await page.locator("#date").fill("2026-12-10")
+        await self.analyze_file(page, self.files[0])
+        timer = await page.locator("#analysis-time").inner_text()
+        status = await page.locator("#analysis-status").inner_text()
+        output = page.locator(".logistics-document textarea")
+        original = await output.input_value()
+        await page.locator(".guide-numbers summary").click()
+        number = page.locator(".guide-numbers input")
+        await number.fill("GT 987/26")
+        edited = (await output.input_value()).rstrip() + " (edição de teste)"
+        await output.fill(edited)
+        await page.get_by_role("button", name="Aprovar", exact=True).click()
+        save = page.get_by_role("button", name="Descarregar PDF", exact=True)
+        async with page.expect_download() as downloaded:
+            await save.click()
+        pdf = await (await downloaded.value).path()
+        before_reset = pdf.read_bytes()
+        self.assertTrue(before_reset.startswith(b"%PDF"))
+        calls = self.worker_calls.copy()
+        await page.locator("#new-packing-list").click()
+        await page.locator("#cancel-new-list").click()
+        await expect(output).to_have_value(edited)
+        await expect(number).to_have_value("GT 987/26")
+        await expect(page.get_by_role("button", name="Aprovado", exact=True)).to_be_disabled()
+        await expect(save).to_be_enabled()
+        await expect(page.locator("#analysis-time")).to_have_text(timer)
+        await expect(page.locator("#analysis-status")).to_have_text(status)
+
+        await self.reset_list(page)
+        self.assertTrue(await page.evaluate("window.samePage"))
+        self.assertEqual(self.worker_calls, calls)
+        self.assertEqual(await page.evaluate("localStorage.getItem('test-setting')"), "unchanged")
+        cookies = await self.context.cookies(self.config["worker"])
+        self.assertIn(("CF_Authorization", "offline-only"), [(c["name"], c["value"]) for c in cookies])
+        self.assertEqual(pdf.read_bytes(), before_reset)
+        await expect(save).to_have_count(0)
+        await expect(number).to_have_count(0)
+
+        # The same bytes cannot incur a second charge or restore the discarded document.
+        await self.analyze_file(page, {**self.files[0], "name": "outro-nome.pdf"})
+        await expect(page.locator("#analysis-status")).to_contain_text("24 horas")
+        await expect(output).to_have_count(0)
+        self.assertEqual(self.worker_calls.count("/extract"), 1)
+        self.assertEqual(json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])["quota"], 1)
+        await self.reset_list(page)
+        await page.evaluate("Date.now = window.realNow")
+        await self.analyze_file(page, self.files[0])
+        await expect(output).to_have_value(original)
+        await expect(number).to_have_value("GT 001/26")
+        await expect(save).to_be_disabled()
+        await expect(page.get_by_role("button", name="Aprovar", exact=True)).to_be_enabled()
+        self.assertEqual(self.worker_calls.count("/extract"), 2)
+        self.assertEqual(self.unexpected, [])
+
+    async def test_new_list_keeps_unresolved_attempt_and_accepted_request_lock(self):
+        page = await self.open_app()
+        self.drop_result = True
+        await self.analyze_file(page, self.files[0])
+        await expect(page.locator("#analysis-status")).to_contain_text("mesma tentativa")
+        await self.reset_list(page)
+        await self.analyze_file(page, self.files[0])
+        await expect(page.locator("#analysis-status")).to_contain_text("pedido já foi aceite")
+        await self.reset_list(page)
+        await self.analyze_file(page, self.files[0])
+        await expect(page.locator("#analysis-status")).to_contain_text("pedido já foi aceite")
+        stats = json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])
+        self.assertEqual([u["status"] for u in stats["uploads"]], [200, 409])
+        self.assertEqual(len({u["requestId"] for u in stats["uploads"]}), 1)
+        self.assertEqual(len(stats["openAI"]), 1)
+        self.assertEqual(stats["quota"], 1)
+        self.assertEqual(self.unexpected, [])
+
+    async def test_desktop_reset_preserves_an_active_session_across_resize(self):
+        page = await self.open_app(width=390)
+        await page.locator('[data-destination="Paris"]').click()
+        async with page.expect_popup() as opened:
+            await self.analyze_file(page, self.files[4])
+        bridge = await opened.value
+        # A mobile retry still uses the original document, without a new upload.
+        await page.locator("#analyze-guides").click()
+        await expect(page.locator("#analyze-guides")).to_be_enabled()
+        await expect(page.locator(".logistics-document pre")).to_be_visible()
+        await expect(page.locator("#analysis-status")).to_have_text("Guias analisadas. Confira a Packing List.")
+        self.assertEqual(self.worker_calls, ["/auth", "/session-check", "/extract"])
+        await page.set_viewport_size({"width": 1280, "height": 850})
+        await expect(page.locator(".logistics-document textarea")).to_be_visible()
+        await self.reset_list(page)
+        self.assertFalse(bridge.is_closed())
+        # After the desktop reset only the fresh guide is eligible for a charge.
+        await self.analyze_file(page, [self.files[4], self.files[2]])
+        await expect(page.locator("#analysis-status")).to_contain_text("24 horas")
+        await expect(page.locator(".logistics-document textarea")).to_have_count(1)
+        self.assertEqual(self.worker_calls, ["/auth", "/session-check", "/extract", "/extract"])
+        stats = json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])
+        self.assertEqual(stats["started"], [5, 3])
+        self.assertEqual(stats["quota"], 2)
+        self.assertEqual(self.unexpected, [])
 
     async def test_popup_parallel_order_deduplication_progress_and_retry(self):
         page = await self.open_app()
@@ -199,7 +333,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_success_and_cache_only_reanalysis(self):
         page = await self.open_app(width=861)
-        await expect(page.locator(".app-version")).to_have_text("v0.3.2")
+        await expect(page.locator(".app-version")).to_have_text("v0.3.3")
         await expect(page.locator(".app-version")).to_be_visible()
         await page.locator("#guides").set_input_files([self.files[0], self.files[2]])
         button = page.locator("#analyze-guides")
@@ -229,6 +363,11 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         async with page.expect_popup() as opened:
             await button.click()
         popup = await opened.value
+        reset = page.locator("#new-packing-list")
+        await expect(reset).to_be_disabled()
+        await reset.dispatch_event("click")
+        await expect(page.locator("#new-list-dialog")).to_be_hidden()
+        await expect(page.locator("#file-list li")).to_have_count(1)
         await button.dispatch_event("click")
         await page.wait_for_function("ticks.length >= 2")
         self.assertEqual(await page.evaluate("running.size"), 1)
@@ -245,11 +384,13 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(timer["y"] + timer["height"]/2, box["y"] + box["height"]/2, delta=1)
         await popup.close()
         await expect(button).to_be_enabled()
+        await expect(reset).to_be_enabled()
         measured = await self.measurement(page, 0)
         self.assertGreaterEqual(measured["loginMs"], 62000)
         self.assertGreaterEqual(measured["duration"], 62000)
         self.assertEqual(measured["requestMs"], [])
         await expect(page.locator("#analysis-status")).to_contain_text("autenticação não foi concluída")
+        await self.reset_list(page)
         self.assertEqual(self.unexpected, [])
 
     async def test_extraction_error_reports_failure_without_average(self):

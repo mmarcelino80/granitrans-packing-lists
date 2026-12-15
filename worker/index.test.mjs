@@ -175,10 +175,12 @@ test('quota is enforced before a Responses API request; successful calls include
     calls++;
     assert.equal(url, 'https://api.openai.com/v1/responses');
     assert.equal(JSON.parse(request.body).store, false);
-    const { instructions } = JSON.parse(request.body);
+    const { instructions, text } = JSON.parse(request.body);
     assert.match(instructions, /Ignore the "Esp" column/u);
     assert.equal(instructions.includes('CLIENTE FINAL'), calls === 3);
     assert.equal(instructions.includes('guideNumber'), calls === 3);
+    const row = text.format.schema.properties.pages.items.properties.lines.items;
+    assert.equal(row.required.includes('articleCode'), calls === 3);
     return Response.json({
       status: 'completed',
       output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: JSON.stringify({

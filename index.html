@@ -26,9 +26,47 @@
       </picture>
       <span class="brand-divider" aria-hidden="true"></span>
       <h1>Packing List</h1>
-      <small class="app-version">v0.3.2</small>
+      <button id="catalog-settings" type="button" aria-label="Definições" title="Definições" aria-haspopup="dialog" aria-controls="catalog-panel" hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19.2 8.5 19.8 9.9 21.9 10.2 21.9 13.8 19.8 14.1 19.6 14.6 19.0 16.0 20.3 17.7 17.7 20.3 16.0 19.0 15.5 19.2 14.1 19.8 13.8 21.9 10.2 21.9 9.9 19.8 9.4 19.6 8.0 19.0 6.3 20.3 3.7 17.7 5.0 16.0 4.8 15.5 4.2 14.1 2.1 13.8 2.1 10.2 4.2 9.9 4.4 9.4 5.0 8.0 3.7 6.3 6.3 3.7 8.0 5.0 8.5 4.8 9.9 4.2 10.2 2.1 13.8 2.1 14.1 4.2 14.6 4.4 16.0 5.0 17.7 3.7 20.3 6.3 19.0 8.0Z"/>
+          <circle cx="12" cy="12" r="3.5"/>
+        </svg>
+      </button>
+      <small class="app-version">v0.3.3</small>
     </div>
   </header>
+
+  <dialog id="catalog-panel" aria-labelledby="catalog-title" aria-describedby="catalog-privacy">
+    <h2 id="catalog-title">Catálogo de artigos</h2>
+    <dl class="catalog-values">
+      <div><dt>Estado</dt><dd id="catalog-status"></dd></div>
+      <div id="catalog-info"><dt>Artigos disponíveis</dt><dd id="catalog-count"></dd></div>
+      <div id="catalog-updated"><dt>Última atualização</dt><dd id="catalog-date"></dd></div>
+    </dl>
+    <div id="catalog-summary" hidden>
+      <h3>Resumo da importação</h3>
+      <dl class="catalog-values">
+        <div><dt>Registos encontrados</dt><dd id="catalog-total"></dd></div>
+        <div><dt>Artigos válidos</dt><dd id="catalog-valid"></dd></div>
+        <div><dt>Registos ignorados</dt><dd id="catalog-ignored"></dd></div>
+        <div><dt>Designações vazias</dt><dd id="catalog-emptyNames"></dd></div>
+        <div><dt>Códigos duplicados</dt><dd id="catalog-duplicates"></dd></div>
+        <div><dt>Códigos com designações contraditórias</dt><dd id="catalog-conflicts"></dd></div>
+      </dl>
+    </div>
+    <p id="catalog-question" hidden>Pretende remover o catálogo deste perfil? Para o voltar a usar, terá de importar o CSV.</p>
+    <p id="catalog-message" role="status" hidden></p>
+    <p id="catalog-privacy">O catálogo fica neste perfil do navegador. A aplicação consulta-o localmente, sem o enviar para análise.</p>
+    <input id="catalog-file" type="file" accept=".csv,text/csv" aria-label="Ficheiro CSV do catálogo" hidden>
+    <div class="catalog-actions">
+      <button id="catalog-close" class="outline" type="button" autofocus>Fechar</button>
+      <button id="catalog-remove" type="button" hidden>Remover catálogo</button>
+      <button id="catalog-delete" class="primary" type="button" hidden>Confirmar remoção</button>
+      <button id="catalog-choose" class="primary" type="button">Importar catálogo</button>
+      <button id="catalog-accept" class="primary" type="button" hidden>Instalar catálogo</button>
+    </div>
+  </dialog>
 
   <main class="workspace">
     <div class="editor">
@@ -38,7 +76,10 @@
             <svg class="icon" aria-hidden="true"><use href="./assets/app-icons.svg#calendar3"></use></svg>
             Data de carregamento
           </label>
-          <input id="date" type="date" required>
+          <div class="date-actions">
+            <input id="date" type="date" required>
+            <button type="button" class="outline" id="new-packing-list" aria-haspopup="dialog" hidden>Novo Packing List</button>
+          </div>
           <p class="helper-text date-help">Preencha se a data faltar ou divergir nas guias. A data aprovada no texto de cada descarga dá nome ao PDF.</p>
         </div>
         <div class="route-section">
@@ -186,6 +227,15 @@
       <a id="email-link" class="email-link" hidden>Abrir email para mralo@granitrans.pt</a>
     </section>
   </main>
+
+  <dialog id="new-list-dialog" aria-labelledby="new-list-title" aria-describedby="new-list-warning">
+    <h2 id="new-list-title">Pretende iniciar um novo Packing List?</h2>
+    <p id="new-list-warning">As guias e as alterações atuais serão eliminadas.</p>
+    <div>
+      <button type="button" class="outline" id="cancel-new-list" autofocus>Cancelar</button>
+      <button type="button" class="primary" id="confirm-new-list">Novo Packing List</button>
+    </div>
+  </dialog>
 
   <nav class="mobile-nav" aria-label="Atalhos da packing list">
     <a href="#materials">

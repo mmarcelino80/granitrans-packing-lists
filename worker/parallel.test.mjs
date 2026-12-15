@@ -92,6 +92,7 @@ test('three concurrent desktop guides cross the real bridge and Worker, preservi
       assert.equal(doc[field], files[i][field]);
     }
     assert.equal(doc.pages[0].lines[0].quantity, String(i + 1));
+    assert.equal(doc.pages[0].lines[0].articleCode, files[i].articleCode);
   }
   // A repeated attempt after completion reaches the quota counter, but cannot
   // reserve quota twice or cause another provider request.
@@ -111,7 +112,9 @@ test('mobile still accepts only one request and returns the original document sh
   const another = crypto.randomUUID();
   await assert.rejects(send(b, another), /em análise/u);
   post(b, another);
-  assert.equal(Object.hasOwn(await one, 'guideNumber'), false);
+  const document = await one;
+  assert.equal(Object.hasOwn(document, 'guideNumber'), false);
+  assert.equal(Object.hasOwn(document.pages[0].lines[0], 'articleCode'), false);
   assert.equal(messages.find(({ requestId }) => requestId === another).status, 409);
   finish();
   assert.equal(popup.closed, false);
