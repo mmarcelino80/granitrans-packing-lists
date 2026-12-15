@@ -493,6 +493,7 @@ const reviewFields = [
 ];
 
 function analysisControls() {
+  ui['new-packing-list'].disabled = state.analyzing;
   ui['analyze-guides'].disabled = !extractionClient || state.demo
     || !state.guides.length || state.analyzing || Boolean(state.review && !state.failedAnalysis);
   ui['continue-manual'].hidden = !state.failedAnalysis || state.analyzing;
@@ -875,6 +876,32 @@ ui.share.addEventListener('click', shareDocument);
 
 if (extractionClient && extractionConfig.logisticsEnabled) {
   document.body.classList.add('logistics-mode');
+  const newList = ui['new-packing-list'];
+  newList.hidden = small.matches;
+  small.addEventListener('change', () => { newList.hidden = small.matches; });
+  newList.addEventListener('click', () => {
+    if (small.matches || state.analyzing) return;
+    if ((state.guides.length || ui.date.value || desktopDate) && !window.confirm(
+      'Iniciar um novo Packing List? A data, as guias e as alterações atuais serão apagadas. Os PDFs já guardados mantêm-se.',
+    )) return;
+
+    state.guides = [];
+    state.failedAnalysis = false;
+    state.completedGuides.clear();
+    // Keep unresolved request IDs so a retry cannot double-charge the same guide.
+    desktopDate = '';
+    ui.date.value = '';
+    ui.guides.value = '';
+    ui.camera.value = '';
+    pastedCount = 0;
+    setMessage(ui['file-error'], '');
+    setMessage(ui['analysis-status'], '');
+    ui['analysis-timer'].hidden = true;
+    ui['analysis-time'].textContent = '';
+    renderGuides();
+    refreshDocument();
+    ui.date.focus();
+  });
   ui.date.value = '';
   const container = element('section', 'card logistics-results');
   // Keep the manual-only controls out of the tab order and accessibility tree in both layouts.

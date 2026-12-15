@@ -130,3 +130,26 @@ class PublishedAppTests(unittest.TestCase):
             document.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, cancelable:true}));
         }""")
         expect(page.locator("#file-list .file-name")).to_have_text("Guia-001.png")
+
+    def test_new_packing_list_is_desktop_only_and_cancel_preserves_work(self):
+        page, _ = self.open_copy()
+        button = page.locator("#new-packing-list")
+        date = page.locator("#date")
+        expect(button).to_be_visible()
+        self.assertGreater(button.bounding_box()["x"], date.bounding_box()["x"])
+        date.fill("2026-12-15")
+        page.locator("#guides").set_input_files(
+            ROOT / "tests/fixtures/gpt-6-luna/foto-guia-espessura.png"
+        )
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        button.click()
+        expect(date).to_have_value("2026-12-15")
+        expect(page.locator("#file-list li")).to_have_count(1)
+        page.once("dialog", lambda dialog: dialog.accept())
+        button.click()
+        expect(date).to_have_value("")
+        expect(page.locator("#file-list li")).to_have_count(0)
+        expect(page.locator("#analyze-guides")).to_be_disabled()
+        expect(page.locator("#analysis-timer")).to_be_hidden()
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(button).to_be_hidden()

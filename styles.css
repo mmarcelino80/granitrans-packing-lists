@@ -1176,3 +1176,19 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
     gap: 8px;
   }
 }
+
+.date-actions { display: contents; }
+.date-actions:has(#new-packing-list:not([hidden])) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.date-actions:has(#new-packing-list:not([hidden])) input {
+  flex: 1 1 9rem;
+  max-width: 14rem;
+  min-width: 0;
+}
+#new-packing-list { min-height: 40px; font-size: .85rem; }
+#new-packing-list[hidden] { display: none; }

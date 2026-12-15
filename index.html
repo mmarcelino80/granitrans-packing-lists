@@ -38,7 +38,10 @@
             <svg class="icon" aria-hidden="true"><use href="./assets/app-icons.svg#calendar3"></use></svg>
             Data de carregamento
           </label>
-          <input id="date" type="date" required>
+          <div class="date-actions">
+            <input id="date" type="date" required>
+            <button type="button" class="outline" id="new-packing-list" hidden>Novo Packing List</button>
+          </div>
           <p class="helper-text date-help">Preencha se a data faltar ou divergir nas guias. A data aprovada no texto de cada descarga dá nome ao PDF.</p>
         </div>
         <div class="route-section">
