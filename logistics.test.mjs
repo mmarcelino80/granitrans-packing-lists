@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { organizeGuides, documentLanguage, WAREHOUSES } from './logistics.mjs';
+import { organizeGuides, documentLanguage, desktopReviewIssue, WAREHOUSES } from './logistics.mjs';
 
 const material = {
   quantity: '2', unit: 'Chapas', description: 'Quartzo Éclat 12 mm', commercialName: 'Quartzo Éclat',
@@ -25,7 +25,7 @@ test('recognizes official warehouses and derives document language from physical
   assert.equal(results.length, 3);
   assert.match(results[0].text, /Para Negrais:[\s\S]*Para Paris:[\s\S]*ENCOMENDA; ESCOVAR/);
   assert.match(results[1].title, /Descarga en Santiago/);
-  assert.match(results[1].text, /2 tablas Quartzo Éclat/);
+  assert.match(results[1].text, /2 ch Quartzo Éclat/);
   assert.match(results[2].title, /Descarga em Paris \/ Déchargement à Paris/);
 });
 test('uses discharge fallback only when destination was not explicitly uncertain', () => {
@@ -59,4 +59,47 @@ test('groups identical editions across lot identifiers and keeps finishes and cu
   assert.match(result.text, /4 ch Quartzo/);
   assert.match(result.text, /8 cavaletes de ferro \(cliente 2230; ENCOSTO\)/);
   assert.match(result.text, /2 ch Quartzo/);
+});
+
+test('one discharge keeps loading sites and final destinations separate across guides', () => {
+  const load = (id, loadingWarehouse, destination) => ({
+    ...guide('Negrais', [{ ...material, destination, notes: 'STOCK; Lote ' + id }]),
+    loadingWarehouse, id,
+  });
+  const { results: [result] } = organizeGuides([
+    load('A1', 'Penafiel', null), load('B1', 'Coimbra', null),
+    load('A2', 'PENAFIEL', 'Braga'), load('A3', 'Penafiel', 'Negrais'),
+  ]);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.title, 'PACKING LIST - Descarga em Negrais');
+  assert.equal(result.text, [
+    'Data de carga: 26/11/2026', '', 'De PENAFIEL', '',
+    'Para Negrais:', '4 ch Quartzo Éclat 12 mm (STOCK)', '',
+    'Para Braga:', '2 ch Quartzo Éclat 12 mm (STOCK)', '',
+    'De COIMBRA', '', 'Para Negrais:', '2 ch Quartzo Éclat 12 mm (STOCK)', '',
+  ].join('\n'));
+  assert.equal(desktopReviewIssue(result.text, result.originCount), '');
+  assert.ok(desktopReviewIssue(result.text.replace('De COIMBRA', ''), result.originCount));
+});
+
+test('missing or disputed Local de Carga requires a correction in each guide before approval', () => {
+  const first = { ...guide('Negrais'), id: 'a', loadingWarehouse: null };
+  const second = { ...guide('Negrais'), id: 'b', issues: [{ field: 'loadingWarehouse', detail: 'Ilegível' }] };
+  const { results: [result] } = organizeGuides([first, second]);
+  assert.equal(result.originCount, 2);
+  assert.doesNotMatch(result.text, /BRAGA|4 ch/);
+  const corrected = result.text.replace('[Local de carga por confirmar]', 'LOULÉ');
+  assert.ok(desktopReviewIssue(corrected, result.originCount));
+  assert.equal(desktopReviewIssue(corrected.replace('[Local de carga por confirmar]', 'BRAGA'), result.originCount), '');
+  const issue = { field: 'unloadingWarehouse', detail: 'Descarga ambígua' };
+  assert.equal(organizeGuides([{ ...second, issues: [issue] }]).blocked.length, 1);
+});
+
+test('a doubtful final customer cannot be approved by acknowledging warnings alone', () => {
+  const { results: [result] } = organizeGuides([guide('Paris', [{
+    ...material, notes: 'CLIENTE FINAL', issues: [{ field: 'client', detail: 'Nome ambíguo' }],
+  }])]);
+  assert.ok(desktopReviewIssue(result.text, result.originCount));
+  assert.match(result.text, /Date de chargement:.*\n\nDe BRAGA\n\nPara Paris \/ Pour Paris:/);
+  assert.equal(desktopReviewIssue(result.text.replace('[Cliente final por confirmar]', 'CLIENT FINAL TEST'), 1), '');
 });

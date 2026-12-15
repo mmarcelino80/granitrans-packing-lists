@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import re
@@ -196,6 +197,60 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         expect(page.locator(".logistics-document textarea")).to_have_value(re.compile(r"\? palettes"))
         expect(page.get_by_role("button", name="Aprovar", exact=True).last).to_be_disabled()
 
+    def test_pasted_images_removal_drop_review_and_text_paste(self):
+        page, _ = self.open_preview()
+        expect(page.locator("#upload-target")).to_contain_text("Colar imagem da guia — Ctrl + V")
+        # Send the real fixture bytes through the browser's DataTransfer objects.
+        # The simulation accepts only the original file hashes.
+        def attach(name, drop=False):
+            payload = load_fixture(ROOT, name).file_payload()
+            return page.evaluate("""({data, name, type, drop}) => {
+                const transfer = new DataTransfer();
+                const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+                transfer.items.add(new File([bytes], name, {type}));
+                const options = {bubbles: true, cancelable: true};
+                const event = drop
+                  ? new DragEvent('drop', {...options, dataTransfer: transfer})
+                  : new ClipboardEvent('paste', {...options, clipboardData: transfer});
+                (drop ? document.querySelector('#upload-target') : document.body).dispatchEvent(event);
+                return event.defaultPrevented;
+            }""", {"name": name, "type": payload["mimeType"], "drop": drop,
+                   "data": base64.b64encode(payload["buffer"]).decode("ascii")})
+
+        self.assertTrue(attach("foto-guia-ilegivel.jpg"))
+        self.assertTrue(attach(CASE))
+        page.get_by_role("button", name="Remover Guia-001.jpg").click()
+        self.assertTrue(attach(CASE))
+        self.assertTrue(attach("guia-duas-paginas.pdf", drop=True))
+        expect(page.locator("#file-list .file-name")).to_have_text([
+            "Guia-002.png", "Guia-003.png", "guia-duas-paginas.pdf",
+        ])
+        self.assertFalse(any(url.startswith(SIM_WORKER_ORIGIN) for url in self.requests))
+        with page.expect_popup() as popup:
+            page.locator("#analyze-guides").click()
+        expect(page.locator(".logistics-document")).to_have_count(2)
+        if not popup.value.is_closed():
+            popup.value.wait_for_event("close", timeout=5000)
+        self.assertEqual([metric[1] for metric in self.metrics], [CASE, "guia-duas-paginas.pdf"])
+        editor = page.locator(".logistics-document textarea").first
+        expect(editor).to_have_value(re.compile(r"De BRAGA\s+Para Loulé:"))
+        self.assertTrue(editor.evaluate("""el => {
+            const data = new DataTransfer();
+            data.setData('text/plain', 'Texto para conferência');
+            data.items.add(new File(['x'], 'image.png', {type:'image/png'}));
+            return el.dispatchEvent(new ClipboardEvent('paste',
+                {clipboardData:data, bubbles:true, cancelable:true}));
+        }"""))
+        expect(page.locator("#file-list li")).to_have_count(3)
+        original = editor.input_value()
+        editor.fill(original.replace("De BRAGA", ""))
+        expect(page.locator(".logistics-document").first.get_by_role("button", name="Aprovar")).to_be_disabled()
+        editor.fill(original)
+        expect(page.locator(".logistics-document").first.get_by_role("button", name="Aprovar")).to_be_enabled()
+        page.set_viewport_size({"width": 390, "height": 844})
+        self.assertFalse(attach(CASE))
+        expect(page.locator("#file-list li")).to_have_count(3)
+
     def test_simulation_preserves_two_pdf_pages(self):
         page, _ = self.open_preview()
         self.analyze_simulated(page, "guia-duas-paginas.pdf")
@@ -233,8 +288,10 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
             download.click()
         self.assertTrue(saved.value.path().read_bytes().startswith(b"%PDF"))
         if which("pdftotext"):
+            # Raw extraction drops the narrow no-break space before French
+            # punctuation in recent Poppler versions. Check rendered spacing.
             extracted = run(
-                ["pdftotext", "-raw", str(saved.value.path()), "-"],
+                ["pdftotext", "-layout", str(saved.value.path()), "-"],
                 check=True, capture_output=True, encoding="utf-8",
             ).stdout
             expected = normalize("NFC", approved_line).replace("\u202f", " ")
@@ -335,6 +392,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         page.locator("#analyze-guides").click()
         result = page.locator(".logistics-document")
         expect(result.locator("pre")).to_contain_text("Bonjour")
+        self.assertNotIn("x-guide-layout", next(entry[2] for entry in self.backend if entry[0] == "extract"))
         email = result.get_by_role("link", name="Preparar email")
         expect(email).to_be_hidden()
         result.get_by_role("button", name="Aprovar", exact=True).click()
@@ -348,8 +406,19 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         self.assertEqual(saved.suffix, ".txt")
         self.assertEqual(saved.read_text(encoding="utf-8"), expected)
 
+    def test_desktop_auth_only_closes_immediately_after_session_confirmation(self):
+        page, _ = self.open_preview(mode="auth")
+        with page.expect_popup() as opened:
+            page.locator("#private-preview-login").click()
+        expect(page.locator("#private-preview-status")).to_contain_text("Identidade e sessão verificadas")
+        if not opened.value.is_closed():
+            opened.value.wait_for_event("close", timeout=5000)
+        self.assertEqual([request[0] for request in self.backend], ["auth", "session"])
+        self.assert_popup_requests_are_same_origin()
+
     def test_auth_mode_checks_session_and_blocks_extract_even_from_popup(self):
         page, _ = self.open_preview(mode="auth")
+        page.set_viewport_size({"width": 390, "height": 844})
         expect(page.locator("#private-preview")).to_contain_text(re.compile("autentica", re.I))
         expect(page.locator("#analysis-actions")).to_be_hidden()
         with page.expect_popup() as opened:
@@ -403,6 +472,7 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         uploads = [record for record in self.backend if record[0] == "extract"]
         self.assertEqual(len(uploads), 1)
         _, _, headers, body = uploads[0]
+        self.assertEqual(headers.get("x-guide-layout"), "desktop")
         self.assertEqual(body, self.fixture.body)
         self.assertEqual(unquote(headers["x-guide-name"]), CASE)
 

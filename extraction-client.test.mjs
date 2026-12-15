@@ -64,12 +64,92 @@ function fakeWindow() {
   return { page, popups, timers, fireTimer, fromPopup, confirm, result };
 }
 
-async function login(client, window) {
-  const pending = client.login();
+async function login(client, window, options) {
+  const pending = client.login(options);
   const popup = window.popups.at(-1);
   window.confirm(popup);
   return { popup, handle: await pending };
 }
+
+test('desktop closes the verified popup only after receiving the final guide', async () => {
+  const window = fakeWindow();
+  const client = createExtractionClient(origin, window.page);
+  const { popup, handle } = await login(client, window, { desktop: true });
+  assert.deepEqual(popup.messages, [{
+    targetOrigin: origin,
+    data: { type: 'granitrans:confirmed', nonce: popup.url.searchParams.get('nonce') },
+  }]);
+  for (const requestId of ['first', 'second']) {
+    const request = client.extract(guide, handle, requestId);
+    client.finish(handle);
+    assert.equal(popup.closed, false);
+    window.result(popup, 200, { documents: [document] }, { requestId });
+    assert.deepEqual(await request, document);
+  }
+  client.finish(Symbol());
+  assert.equal(popup.closed, false);
+  client.finish(handle);
+  assert.equal(popup.messages.at(-1).data.type, 'granitrans:finish');
+  assert.equal(popup.closed, true);
+  assert.equal(window.timers.size, 0);
+  await assert.rejects(client.extract(guide, handle, attempt), /sessão de análise terminou/u);
+});
+
+test('desktop never closes an unconfirmed, rejected, expired or spoofed login', async () => {
+  for (const fail of ['denied', 'invalid', 'expired', 'timeout']) {
+    const window = fakeWindow();
+    const client = createExtractionClient(origin, window.page);
+    const pending = client.login({ desktop: true });
+    const [popup] = window.popups;
+    if (fail === 'denied') window.fromPopup(popup, { type: 'granitrans:auth-error', status: 401 });
+    if (fail === 'invalid') window.confirm(popup, { expiresAt: null });
+    if (fail === 'expired') window.confirm(popup, { expiresAt: Date.now() - 1 });
+    if (fail === 'timeout') {
+      window.confirm(popup, { nonce: 'untrusted' });
+      window.fireTimer(120_000);
+    }
+    await assert.rejects(pending);
+    window.confirm(popup);
+    client.finish(undefined);
+    assert.equal(popup.closed, false);
+    assert.deepEqual(popup.messages, []);
+    assert.equal(window.timers.size, 0);
+  }
+});
+
+test('desktop leaves the window open if identity is lost or the last exchange is inconclusive', async () => {
+  for (const [status, response] of [
+    [401, {}], [403, { error: 'Access' }], [403, { code: 'session_identity_mismatch' }],
+    [0, null], [200, {}], [502, { code: 'ambiguous_request', error: 'Incerto' }],
+    [503, { code: 'access_jwks_transport', error: 'Access' }], [null, null],
+  ]) {
+    const window = fakeWindow();
+    const client = createExtractionClient(origin, window.page);
+    const { popup, handle } = await login(client, window, { desktop: true });
+    const request = client.extract(guide, handle, attempt);
+    if (status === null) window.fireTimer(55_000);
+    else window.result(popup, status, response);
+    await assert.rejects(request);
+    client.finish(handle);
+    assert.equal(popup.closed, false);
+    assert.equal(popup.messages.at(-1).data.type, 'granitrans:incomplete');
+    assert.equal(window.timers.size, 0);
+  }
+});
+
+test('desktop reports blocked closing without reusing the finished bridge', async () => {
+  const window = fakeWindow();
+  const client = createExtractionClient(origin, window.page);
+  const { popup, handle } = await login(client, window, { desktop: true });
+  popup.close = () => { throw new Error('Blocked'); };
+  let blocked = false;
+  client.finish(handle, () => { blocked = true; });
+  assert.equal(popup.closed, false);
+  assert.equal(popup.messages.at(-1).data.type, 'granitrans:finish');
+  window.fireTimer(500);
+  assert.equal(blocked, true);
+  await assert.rejects(client.extract(guide, handle, attempt), /sessão de análise terminou/u);
+});
 
 test('keeps a trusted popup open and sends the guide only to its exact origin', async () => {
   const window = fakeWindow();
@@ -103,6 +183,7 @@ test('keeps a trusted popup open and sends the guide only to its exact origin', 
   });
   window.result(popup, 200, { documents: [document] });
   assert.deepEqual(await presented, document);
+  client.finish(handle);
   assert.equal(popup.closed, false);
   assert.equal(window.timers.size, 0);
 });

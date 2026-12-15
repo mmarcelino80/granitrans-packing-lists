@@ -1,6 +1,7 @@
-import { organizeGuides } from './logistics.mjs';
+import { desktopReviewIssue, organizeGuides } from './logistics.mjs';
 
-const small = matchMedia('(max-width: 860px)');
+export const small = matchMedia(document.documentElement.classList.contains('desktop-pwa')
+  ? 'not all' : '(max-width: 860px)');
 const make = (tag, value) => Object.assign(document.createElement(tag), { textContent: value });
 const fileName = (unloading, extension) =>
   `PACKING LIST - Descarga ${unloading === 'Santiago' ? 'en' : 'em'} ${unloading}.${extension}`;
@@ -84,6 +85,9 @@ export function createLogisticsUI(container, context) {
         card.append(localNotices);
       }
       const output = make(mobile ? 'pre' : 'textarea', draft.text);
+      const issue = make('p', '');
+      issue.className = 'field-error';
+      issue.setAttribute('role', 'status');
       const actions = make('div', '');
       actions.className = 'logistics-document-actions';
       const approve = make('button', '');
@@ -121,7 +125,12 @@ export function createLogisticsUI(container, context) {
       }
       function controls() {
         approve.textContent = draft.approved ? 'Aprovado' : 'Aprovar';
-        const unresolved = /(?:^\? |Destino por confirmar|\[Descrição por confirmar\])/mu.test(draft.text);
+        const unresolved = mobile ? /(?:^\? |Destino por confirmar|\[Descrição por confirmar\])/mu.test(draft.text)
+          : desktopReviewIssue(draft.text, result.originCount);
+        if (!mobile) {
+          issue.textContent = unresolved;
+          issue.hidden = !unresolved;
+        }
         approve.disabled = draft.approved || draft.stale || unresolved || !draft.text.trim() || !result.rows.length
           || safetyLock || (warnings.length > 0 && (mobile || !draft.confirmed));
         confirm.hidden = mobile || !warnings.length || draft.confirmed || safetyLock;
@@ -152,7 +161,9 @@ export function createLogisticsUI(container, context) {
       share.href = 'mailto:mralo@granitrans.pt?subject=' + encodeURIComponent('Packing List — ' + unloading)
         + '&body=' + encodeURIComponent('Bom dia,\r\n\r\nSegue a Packing List em anexo.\r\n\r\nObrigado / Merci');
       actions.append(approve, save);
-      card.append(output, reconcile, confirm, actions);
+      card.append(output);
+      if (!mobile) card.append(issue);
+      card.append(reconcile, confirm, actions);
       if (mobile) card.append(share, attachment);
       controls();
       cards.append(card);

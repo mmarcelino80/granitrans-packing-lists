@@ -9,9 +9,9 @@ import {
   toggleDestination,
   validatePackingList,
 } from './packing-list.mjs';
-import { collectGuides } from './guides.mjs';
+import { clipboardGuides, collectGuides } from './guides.mjs';
 import * as extractionConfig from './extraction-config.mjs';
-import { createLogisticsUI } from './logistics-ui.mjs';
+import { createLogisticsUI, small } from './logistics-ui.mjs';
 
 const { extractionWorkerUrl } = extractionConfig;
 import { createExtractionClient } from './extraction-client.mjs';
@@ -418,12 +418,29 @@ for (const input of [ui.guides, ui.camera]) {
     input.value = '';
   });
 }
+let pastedCount = 0;
+document.addEventListener('paste', (event) => {
+  const data = event.clipboardData;
+  if (small.matches || event.defaultPrevented || !data) return;
+  const editing = event.target.isContentEditable || event.target.closest?.('input:not([type=file]), textarea');
+  if (editing && data.types.includes('text/plain')) return;
+  const images = clipboardGuides(data, () => ++pastedCount);
+  if (!images.length) return;
+  event.preventDefault();
+  attachGuides(images);
+});
+
+const dropTarget = ui['upload-target'];
 for (const type of ['dragover', 'drop']) {
-  ui['upload-target'].addEventListener(type, (event) => {
+  dropTarget.addEventListener(type, (event) => {
     event.preventDefault();
+    dropTarget.classList.toggle('drop-active', !small.matches && type === 'dragover');
     if (type === 'drop') attachGuides(event.dataTransfer.files);
   });
 }
+dropTarget.addEventListener('dragleave', (event) => {
+  if (!dropTarget.contains(event.relatedTarget)) dropTarget.classList.remove('drop-active');
+});
 
 ui['load-demo'].addEventListener('click', () => {
   if (!canLoadDemo()) return;
@@ -610,8 +627,10 @@ ui['analyze-guides'].addEventListener('click', async () => {
   refreshDocument();
   analysisControls();
   setMessage(ui['analysis-status'], 'A analisar as guias selecionadas…');
+  const desktop = Boolean(logistics) && !small.matches;
+  let token;
   try {
-    const token = await extractionClient.login();
+    token = await extractionClient.login({ desktop });
     const selected = (file) => state.guides.includes(file);
     const ready = new Map();
     const failures = new Map();
@@ -685,6 +704,10 @@ ui['analyze-guides'].addEventListener('click', async () => {
     state.failedAnalysis = files.some((file) => state.guides.includes(file));
     setMessage(ui['analysis-status'], error instanceof Error ? error.message : 'Não foi possível analisar as guias.');
   } finally {
+    if (desktop && token) extractionClient.finish(token, () => {
+      const status = ui['analysis-status'];
+      setMessage(status, status.textContent + ' Pode fechar a janela de autenticação.');
+    });
     state.analyzing = false;
     refreshDocument();
     analysisControls();

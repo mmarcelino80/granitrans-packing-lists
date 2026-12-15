@@ -19,6 +19,9 @@ class PrivatePreviewRevisionTests(unittest.TestCase):
         self.repository = self.base / "Git com espaços"
         self.repository.mkdir()
         git(self.repository, "init", "-q")
+        # Compare the exact bytes committed to this synthetic repository on
+        # Windows too, regardless of the developer's core.autocrlf preference.
+        (self.repository / ".gitattributes").write_bytes(b"*.py -text\n")
         git(self.repository, "remote", "add", "origin", REPOSITORY)
         for name in FILES:
             path = self.repository / name

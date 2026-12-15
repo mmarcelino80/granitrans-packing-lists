@@ -1,6 +1,6 @@
 # Granitrans — Packing List
 
-Aplicação web para preparar, conferir e exportar packing lists da Granitrans. Usa HTML, CSS e JavaScript, com ícones servidos localmente. Requer um navegador moderno.
+Aplicação de logística interna da Granitrans para Portugal, Espanha e França. Permite preparar, conferir e exportar uma packing list por descarga física.
 
 ## Instalar no Windows
 
@@ -20,13 +20,20 @@ python3 -m http.server 8000
 
 Abra `http://localhost:8000/granitrans-packing-lists/`. Se a cópia local tiver outro nome, use esse nome no endereço. Os caminhos relativos também permitem servir o projeto em `/granitrans-packing-lists/` no GitHub Pages.
 
-Para rever a v0.2 numa sessão privada do Edge, consulte o [guia de instalação e testes no Windows](docs/testar-v02-windows.md). O lançador abre em modo de simulação por predefinição.
+Para rever a v0.3 numa sessão privada do Edge, consulte o [guia de instalação e testes no Windows](docs/testar-v03-windows.md). O lançador abre em modo de simulação por predefinição.
 
-## Leitura assistida v0.2
+## Leitura assistida no desktop v0.3
 
-Com o Worker configurado, a aplicação organiza os resultados por local de descarga física. No desktop, edite o texto do resultado, aprove e descarregue um PDF A4 por descarga. No telemóvel, selecione a ordem das descargas francesas, analise as guias e aprove o TXT bilingue antes de preparar o email. As guias pendentes e os locais de descarga em dúvida bloqueiam a aprovação. No desktop, corrija o texto e confirme os avisos junto das guias de origem.
+Consulte o [relatório de implementação, testes e limitações](docs/relatorio-v03-desktop.md).
 
-O Worker valida os campos de carga, descarga e data no esquema da leitura. Atualize o Worker e o frontend como parte da mesma revisão aprovada. O lançador privado usa resultados sintéticos no modo predefinido. [Testar no Windows](docs/testar-v02-windows.md)
+1. Capture a guia com **Windows + Shift + S** ou **Print Screen** e cole com **Ctrl + V** na aplicação. Repita para as guias seguintes. Pode também selecionar ou arrastar JPG, PNG e PDF para a zona de carregamento.
+2. Retire os anexos indesejados pelo botão × de cada linha. Só **Analisar guias** inicia o envio. A janela do Cloudflare confirma a sessão e transporta as guias. Fecha no fim da análise confirmada. Se o navegador bloquear o fecho, aguarde a indicação de que já pode fechá-la.
+3. Confira cada descarga com as guias originais. A aplicação apresenta o **Local de Carga** na linha **De**, seguido dos destinos finais. As descargas em Portugal usam português, em Santiago usam espanhol e nas instalações francesas usam português e francês. A unidade de chapa é **ch**. As áreas só aparecem como quantidade principal dos materiais medidos em m².
+4. Edite o texto, incluindo por colagem, corrija os campos por confirmar e confira os avisos. Aprove e descarregue o PDF A4 de cada descarga. Uma edição exige nova aprovação dessa descarga. Guias pendentes ou sem descarga identificada suspendem a exportação.
+
+No telemóvel, mantenha o fluxo da v0.2. Selecione a ordem das descargas francesas, analise as guias e aprove o TXT bilingue antes de preparar o email.
+
+Esta revisão inclui código do Worker e da interface. A publicação de ambos depende de aprovação. O lançador privado usa resultados sintéticos no modo predefinido.
 
 ## Preparar uma expedição no modo manual local
 
@@ -43,7 +50,8 @@ O botão **Carregar dados fictícios** está disponível numa expedição vazia.
 - `index.html` e `styles.css` definem a interface responsiva.
 - `app.mjs` gere a sessão, a revisão, a exportação e a partilha.
 - `packing-list.mjs` contém as regras de rota, validação, agregação e geração de texto.
-- `guides.mjs` verifica os ficheiros selecionados e devolve objetos `File` para a sessão da interface.
+- `guides.mjs` verifica os ficheiros e atribui nomes sequenciais às imagens coladas, mantendo os bytes recebidos.
+- `desktop-materials.mjs` trata as linhas e confere os totais por unidade, página, destino e guia. `logistics.mjs` organiza as secções e `logistics-ui.mjs` acompanha a revisão por descarga.
 - `worker/` contém o serviço separado para autenticar, limitar e analisar guias com `gpt-6-luna` na Responses API. A configuração em `extraction-config.mjs` liga a análise ao Worker apenas na página de produção da Granitrans. As cópias locais mantêm o modo manual.
 
 Para configurar contas, credenciais, custos e primeiros testes, consulte o [manual de ativação da leitura de guias](docs/ativar-extracao.md).
@@ -70,4 +78,6 @@ Os ícones são do Bootstrap Icons 1.13.1, com a licença em `assets/bootstrap-i
 
 O cabeçalho usa o logótipo oficial fornecido em `Logotipo GRANITRANS.png`. O ficheiro para desktop exclui o endereço do site. No telemóvel, o cabeçalho usa apenas o recorte do símbolo oficial ao lado do separador e do título.
 
-O ícone fornecido em `icon_GTR_width_800.png` é usado no favicon, no atalho iOS e nos tamanhos 192 × 192 e 512 × 512 do manifesto. No GitHub Pages, a identidade, o endereço inicial e o âmbito da aplicação instalada correspondem a `/granitrans-packing-lists/`.
+O desktop usa o camião branco sobre vermelho uniforme com o símbolo oficial. O manifesto e o favicon referem ficheiros versionados de 16, 24, 32, 48, 192 e 512 píxeis. Para os regenerar, depois de instalar as dependências do Worker, execute `node tools/build-pwa-icons.mjs <caminho-do-PNG-aprovado>`. O manifesto mobile, o favicon mobile e o atalho iOS conservam os recursos da v0.2. A identidade, o endereço inicial e o âmbito da aplicação instalada continuam em `/granitrans-packing-lists/`.
+
+Depois da publicação, abra a aplicação com ligação à Internet. Se o Edge mantiver o ícone antigo, consulte o menu **…** da aplicação e aceite a atualização do ícone quando for proposta. Feche e volte a abrir a aplicação. O novo ícone pode ficar pendente até haver confirmação.

@@ -175,6 +175,9 @@ test('quota is enforced before a Responses API request; successful calls include
     calls++;
     assert.equal(url, 'https://api.openai.com/v1/responses');
     assert.equal(JSON.parse(request.body).store, false);
+    const { instructions } = JSON.parse(request.body);
+    assert.match(instructions, /Ignore the "Esp" column/u);
+    assert.equal(instructions.includes('CLIENTE FINAL'), calls === 3);
     return Response.json({
       status: 'completed',
       output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: JSON.stringify({
@@ -220,4 +223,8 @@ test('quota is enforced before a Responses API request; successful calls include
   assert.equal(bridgeAccepted.status, 200);
   assert.equal(bridgeAccepted.headers.get('Access-Control-Allow-Origin'), null);
   assert.equal(calls, 2);
+  const desktop = extractRequest({ ...auth, origin: worker });
+  desktop.headers.set('X-Guide-Layout', 'desktop');
+  assert.equal((await handler(desktop, { ...env, USAGE_QUOTA: quota(204) })).status, 200);
+  assert.equal(calls, 3);
 });

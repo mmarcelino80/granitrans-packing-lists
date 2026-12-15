@@ -122,7 +122,8 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch } = {}) {
       // Reject repeated attempts and reserve quota together before calling OpenAI.
       await reserveQuota(env, email, { documentId: id, requestId });
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]);
-      const document = await extractDocument({ ...file, id, name }, { apiKey: env.OPENAI_API_KEY, fetcher, signal });
+      const desktop = suppliedOrigin === workerOrigin && request.headers.get('X-Guide-Layout') === 'desktop';
+      const document = await extractDocument({ ...file, id, name }, { apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop });
       return reply({ documents: [document] }, 200, origin);
     } catch (error) {
       if (error instanceof SecurityError || error instanceof ExtractionError) {

@@ -293,6 +293,14 @@ On the first page copy the physical warehouses from Local de Carga and Local de 
 Copy quantities, units and printed totals faithfully. When the description explicitly names a physical quantity and unit such as 8 cavaletes de ferro and the line shows an administrative quantity (e.g. 1), return quantity 8, unit cavaletes and a description without the leading count or repeated unit. Never use a Quant: annotation to infer a number of slabs. Use strings for quantities, without unit. Do not compute or fill in a printed total. Use document scope at the root, page scope under its specific page, and destination scope under the page or the document exactly where printed. Include a destination for destination totals only when specified.
 Use null for absent, illegible, conflicting or uncertain values. Report uncertainty in issues with a field name, reason and concise detail in European Portuguese, including unclear quantities, destinations or unreadable pages. Do not invent, infer, translate, or silently correct values. Use empty arrays for absent lines, totals or issues.`;
 
+// Desktop keeps the same schema and model. Keep each physical row separate so
+// the app can reconcile the printed totals before grouping materials by origin.
+const desktopInstructions = `
+For the desktop packing list, keep an article reference distinct from the lot. Omit lot or batch identifiers from all material fields. Never drop model numbers, sizes, finishes or commercial references. Keep destination and customer annotations separate from the product name. Preserve handling notes once, separated by semicolons.
+Keep CLIENTE FINAL and its exact legible name in notes, distinct from any ordering customer code. If that name is doubtful, retain only the label CLIENTE FINAL and report a client issue. Do not guess the name.
+Read physical slab counts (ch, chapa, chapas) including chapas de encosto. When an explicit count accompanies a surface measurement use the physical quantity and unit ch for the row and keep the measured area in notes with its m² unit. Do not count the same material twice. Never turn an area, a lot number or an administrative quantity into a slab count. If a slab count cannot be read, use null and report the issue. Keep m² for products sold only by area. Keep separate printed totals with their units and scopes.
+If Local de Carga is missing or uncertain, return null and report a loadingWarehouse issue. Never infer it from Local de Descarga or a customer address.`;
+
 function documentInput(bytes, mimeType) {
   // The chunk size is a multiple of three, so only the final Base64 chunk has padding.
   const chunkSize = 24 * 1024;
@@ -356,7 +364,7 @@ function parseDocument(responseBody, expectedPages) {
   return data;
 }
 
-export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, fetcher = fetch, signal } = {}) {
+export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, fetcher = fetch, signal, desktop = false } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) {
     throw new ExtractionError(503, 'extraction_unavailable', 'A leitura automática está indisponível.');
   }
@@ -365,7 +373,7 @@ export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, f
     model: EXTRACTION_MODEL,
     store: false,
     reasoning: { effort: 'medium' },
-    instructions,
+    instructions: desktop ? instructions + desktopInstructions : instructions,
     input: [{
       role: 'user',
       content: [

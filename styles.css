@@ -1060,7 +1060,41 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .logistics-document-actions { display: grid; gap: inherit; }
 .logistics-results ul { padding-inline-start: 1.4rem; }
 
+.desktop-pwa .logistics-mode .desktop-only { display: inline; }
+.desktop-pwa .logistics-mode .mobile-only,
+.desktop-pwa .logistics-mode .route-section,
+.desktop-pwa .logistics-mode .capture-button { display: none; }
+
 @media (min-width: 861px) {
+  .upload-target kbd {
+    display: inline-block;
+    padding: 2px 6px;
+    border: 1px solid var(--field-line);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    background: white;
+    font-family: inherit;
+    font-weight: 600;
+    font-size: .85rem;
+    line-height: 1.35;
+    white-space: nowrap;
+    color: var(--accent-dark);
+  }
+
+  .logistics-mode .upload-target {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "icon" "title" "format";
+    justify-items: center;
+    row-gap: 6px;
+    padding: 18px 10px;
+  }
+
+  .upload-target.drop-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .logistics-mode .capture-button { display: none; }
   .logistics-mode .workspace {
     grid-template-columns: minmax(16rem, 1fr) minmax(25rem, 2fr);
     grid-template-rows: auto;

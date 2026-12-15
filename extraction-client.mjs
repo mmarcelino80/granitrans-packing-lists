@@ -39,9 +39,45 @@ export function createExtractionClient(workerUrl, page = window) {
     return bridge && !bridge.popup.closed && bridge.expiresAt > Date.now() + 5000;
   }
 
+  function desktopStatus(bridge, type) {
+    try {
+      bridge.popup.postMessage({ type, nonce: bridge.nonce }, url.origin);
+    } catch {
+      // The window can disappear between checking the handle and posting the status.
+    }
+  }
+
   function retire(bridge) {
     if (session === bridge) session = null;
-    if (!bridge.popup.closed) bridge.popup.close();
+    if (bridge.popup.closed) return;
+    if (!bridge.desktop) bridge.popup.close();
+    else if (bridge.expiresAt) desktopStatus(bridge, 'granitrans:incomplete');
+  }
+
+  function begin(bridge, desktop) {
+    bridge.desktop = desktop;
+    if (desktop && bridge.confirmed) desktopStatus(bridge, 'granitrans:confirmed');
+    return bridge.handle;
+  }
+
+  // The Access cookie and bearer stay at the Worker origin. Its window must relay
+  // every guide before it can be closed, including the last reply in a batch.
+  function finish(handle, onBlocked) {
+    const bridge = session;
+    if (!bridge?.desktop || bridge.handle !== handle || bridge.busy) return;
+    if (!active(bridge) || !bridge.confirmed) return retire(bridge);
+    session = null;
+    desktopStatus(bridge, 'granitrans:finish');
+    try {
+      bridge.popup.close();
+    } catch {
+      // Older bridges cannot show the instruction, so report it in the app too.
+    }
+    if (onBlocked && !bridge.popup.closed) {
+      page.setTimeout(() => {
+        if (!bridge.popup.closed && !signingIn && !session) onBlocked();
+      }, 500);
+    }
   }
 
   function waitForMessage(bridge, { accepts, duration, failureMessage, send }) {
@@ -79,8 +115,8 @@ export function createExtractionClient(workerUrl, page = window) {
     });
   }
 
-  function login() {
-    if (active(session)) return Promise.resolve(session.handle);
+  function login({ desktop = false } = {}) {
+    if (active(session)) return Promise.resolve(begin(session, desktop));
     if (signingIn) return signingIn;
     if (session) retire(session);
 
@@ -90,7 +126,7 @@ export function createExtractionClient(workerUrl, page = window) {
     const popup = page.open(endpoint.href, '_blank', 'popup,width=440,height=575');
     if (!popup) return Promise.reject(new Error('Autorize a abertura da janela de autenticação.'));
 
-    const bridge = { popup, nonce, handle: Symbol(), expiresAt: 0, busy: false };
+    const bridge = { popup, nonce, handle: Symbol(), expiresAt: 0, busy: false, desktop };
     signingIn = waitForMessage(bridge, {
       duration: LOGIN_TIMEOUT,
       failureMessage: LOGIN_ERROR,
@@ -103,8 +139,9 @@ export function createExtractionClient(workerUrl, page = window) {
         throw new Error(LOGIN_ERROR);
       }
       bridge.expiresAt = expiresAt;
+      bridge.confirmed = true;
       session = bridge;
-      return bridge.handle;
+      return begin(bridge, desktop);
     }).catch((error) => {
       retire(bridge);
       throw error;
@@ -122,6 +159,7 @@ export function createExtractionClient(workerUrl, page = window) {
     if (bridge.busy) throw new Error('Já existe uma guia em análise nesta sessão.');
 
     bridge.busy = true;
+    bridge.confirmed = false;
     let reply;
     try {
       reply = await waitForMessage(bridge, {
@@ -130,6 +168,7 @@ export function createExtractionClient(workerUrl, page = window) {
         accepts: (data) => data.type === 'granitrans:result' && data.requestId === requestId,
         send: () => bridge.popup.postMessage({
           type: 'granitrans:extract', nonce: bridge.nonce, requestId, file,
+          ...(bridge.desktop ? { desktop: true } : {}),
         }, url.origin),
       });
     } catch (error) {
@@ -144,13 +183,19 @@ export function createExtractionClient(workerUrl, page = window) {
     const document = result?.documents?.[0];
     if (status === 200 && Array.isArray(result?.documents) && result.documents.length === 1
       && validDocument(document)) {
+      bridge.confirmed = true;
       return document;
     }
 
-    const sessionExpired = status === 401 || (status === 403 && result?.code === 'session_identity_mismatch');
+    const sessionExpired = status === 401
+      || (status === 403 && (bridge.desktop || result?.code === 'session_identity_mismatch'));
     if (sessionExpired) retire(bridge);
     const hasApiError = Number.isSafeInteger(status) && status >= 400 && status <= 599
       && isRecord(result) && typeof result.error === 'string' && result.error.trim();
+    // Unknown failures can include Access/network errors. Close only after a
+    // valid document or an explicit response from the authenticated endpoint.
+    bridge.confirmed = Boolean(hasApiError && !sessionExpired
+      && (status < 500 || RETRYABLE_STATUS.get(result.code) === status));
     const error = new Error(sessionExpired ? EXPIRED_SESSION : hasApiError ? result.error : UNKNOWN_RESULT);
     error.alreadyAccepted = Boolean(hasApiError && status === 409 && result.code === 'duplicate_request');
     // Only explicit Worker responses can end an ambiguous attempt or permit a new request ID.
@@ -158,5 +203,5 @@ export function createExtractionClient(workerUrl, page = window) {
     throw error;
   }
 
-  return { login, extract };
+  return { login, extract, finish };
 }

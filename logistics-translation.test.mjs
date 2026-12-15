@@ -53,9 +53,9 @@ test('keeps brands, references and client codes while translating finishes and h
     notes: 'ENTREGA; manter na vertical; referência REF-FERRO-12; cliente FERRO; "PEDRA DE FERRO"',
   };
   assert.match(result('Santiago', [row]),
-    /2 tablas Quartzo Polido™ 12 mm Cepillado REF-FERRO-12 FERRO \(cliente FERRO; ENTREGA; mantener en posición vertical; referencia REF-FERRO-12; cliente FERRO; "PEDRA DE FERRO"\)/);
+    /2 ch Quartzo Polido™ 12 mm Cepillado REF-FERRO-12 FERRO \(cliente FERRO; ENTREGA; mantener en posición vertical; referencia REF-FERRO-12; "PEDRA DE FERRO"\)/);
   assert.match(result('Paris', [row]),
-    /-2 tranches Quartzo Polido™ 12 mm Brossé REF-FERRO-12 FERRO \(client FERRO; LIVRAISON; maintenir à la verticale; référence REF-FERRO-12; client FERRO; "PEDRA DE FERRO"\)/);
+    /-2 ch Quartzo Polido™ 12 mm Brossé REF-FERRO-12 FERRO \(client FERRO; LIVRAISON; maintenir à la verticale; référence REF-FERRO-12; "PEDRA DE FERRO"\)/);
 });
 
 test('translates generic equipment and logistics in the provided guide examples', () => {

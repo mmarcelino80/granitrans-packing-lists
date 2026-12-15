@@ -83,7 +83,11 @@ export async function packingPDF(title, text, { logo, fonts } = {}) {
   for (const line of title.split(ROW_BREAK)) drawRow(line, bold, 16);
   y -= 7;
   for (const row of text.split(ROW_BREAK)) {
-    drawRow(row, /^(?:Para |Pour |-)[^:]+:$/u.test(row) ? bold : regular, 10);
+    const origin = /^De \S/iu.test(row);
+    const destination = /^(?:Para |Pour |-)[^:]+:$/u.test(row);
+    // Reserve room for the headings and the first line of the group.
+    if ((origin && y < MARGIN + 61) || (destination && y < MARGIN + 26)) addPage(false);
+    drawRow(row, origin || destination ? bold : regular, origin ? 11 : 10);
   }
   pdf.setTitle(title.normalize('NFC'));
   return pdf.save();
