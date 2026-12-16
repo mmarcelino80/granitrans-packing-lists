@@ -433,6 +433,45 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   min-width: 0;
 }
 
+#file-list button.file-name, #file-list .view-guide {
+  color: inherit;
+  border: none;
+  background: transparent;
+  padding: 0;
+  min-height: 30px;
+}
+
+#file-list button.file-name {
+  display: block;
+  text-align: left;
+  font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#file-list button.file-name:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+#file-list .view-guide {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  color: var(--muted);
+  border-radius: 6px;
+  margin-right: -6px;
+}
+
+#file-list .view-guide:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+#file-list .view-guide .icon { width: 19px; height: 19px; fill: none; }
+
 .field-error, #validation-errors {
   color: var(--accent-dark);
   white-space: pre-line;

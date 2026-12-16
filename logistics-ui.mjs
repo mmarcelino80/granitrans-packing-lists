@@ -109,7 +109,8 @@ export function createLogisticsUI(container, context) {
     cards.querySelectorAll('textarea').forEach(resizeEditor);
   }).observe(cards);
 
-  function render() {
+  function render(phases) {
+    const measure = Boolean(phases);
     const { route, date, desktopDate, guides, busy, catalog } = context();
     for (const file of files.keys()) if (!guides.includes(file)) files.delete(file);
     const mobile = small.matches;
@@ -117,7 +118,12 @@ export function createLogisticsUI(container, context) {
     const unique = new Map(received.map((doc) => [doc.id, doc]));
     for (const id of corrections.keys()) if (!unique.has(id)) corrections.delete(id);
     const documents = [...unique.values()];
-    const { results, blocked } = organizeGuides(documents, { mobile, route, date, desktopDate, catalog });
+    const start = measure && performance.now();
+    const prior = measure && phases.catalogMs;
+    const { results, blocked } = organizeGuides(documents, { mobile, route, date, desktopDate, catalog,
+      phases: measure ? phases : undefined });
+    const organized = measure && performance.now();
+    if (measure) phases.groupingMs = Math.max(0, organized - start - (phases.catalogMs - prior));
     const plans = mobile ? results.map((result) => ({ results: [result] })) : desktopPDFPlans(results);
     const layout = mobile ? 'mobile:' : 'desktop:';
     const getDraft = (result) => drafts.get(layout + result.unloading);
@@ -295,12 +301,13 @@ export function createLogisticsUI(container, context) {
       for (const result of plan.results) renderSection(plan, result);
     }
     updateButtons();
+    if (measure) phases.displayMs = performance.now() - organized;
   }
-  small.addEventListener('change', render);
-  return { render, receive: (entries) => {
+  small.addEventListener('change', () => render());
+  return { render, receive: (entries, phases) => {
     for (const { document, files: received } of entries) {
       for (const file of received) files.set(file, document);
     }
-    render();
+    render(phases);
   } };
 }

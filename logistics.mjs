@@ -198,7 +198,7 @@ function disputedField(guide, field) {
 
 // Resolve the exact same physical rows for totals, warning generation and printing.
 // Keep the original reading in memory for tracing a group back to its source.
-function normalizeGuide(guide, unloading, catalog) {
+function normalizeGuide(guide, unloading, catalog, phases) {
   const uncertainCode = ({ issues }) => issues.some(({ field }) => field === 'articleCode');
   const available = uncertainCode(guide) ? null : catalog;
   function totals(items) {
@@ -214,7 +214,9 @@ function normalizeGuide(guide, unloading, catalog) {
       ...page, totals: totals(page.totals),
       lines: page.lines.map((source, index) => {
         const routed = desktopDestination(source, unloading);
+        const start = phases && performance.now();
         const matched = matchCatalogArticle(routed, available && !uncertainCode(page) ? available : null);
+        if (phases) phases.catalogMs += performance.now() - start;
         const row = normalizeDesktopMaterial(matched);
         return { ...row, original: source, lineNumber: index + 1, unloadingWarehouse: unloading.id };
       }),
@@ -222,7 +224,7 @@ function normalizeGuide(guide, unloading, catalog) {
   };
 }
 
-export function organizeGuides(documents, { mobile = false, route = [], date = '', desktopDate = '', catalog } = {}) {
+export function organizeGuides(documents, { mobile = false, route = [], date = '', desktopDate = '', catalog, phases } = {}) {
   const groups = new Map();
   const blocked = [];
   const sourceIds = new Set();
@@ -246,7 +248,7 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
     const group = groups.get(unload);
     if (!mobile) {
       group.unloadingLabel = combinedLabel(group.unloadingLabel, unloading.label);
-      guide = normalizeGuide(original, unloading, catalog);
+      guide = normalizeGuide(original, unloading, catalog, phases);
     }
     const { warnings } = group;
     group.guideIds.push(guide.id);

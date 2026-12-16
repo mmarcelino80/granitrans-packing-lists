@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {digest, newSecret, invite, readInvite, connect, idleLifetime, qrLifetime} from '../remote/link.mjs';
 import {draw} from '../remote/qr.mjs';
 import {limit} from '../remote/images.mjs';
-import {header, isDuplicate, receive, sendPhoto, chunkSize} from '../remote/transfer.mjs';
+import {header, isDuplicate, receive, sendPhoto, chunkSize, clearCameraTimings} from '../remote/transfer.mjs';
 
 const png = new File([Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64',
@@ -100,6 +100,63 @@ test('duplicate detection is stable when removing a manual file during hashing',
   const pending = isDuplicate(png, meta.hash, () => files);
   files.shift();
   assert.equal(await pending, true);
+});
+
+test('only numeric camera durations are kept, separating reception and validation without clock sync', async t => {
+  clearCameraTimings();
+  t.after(clearCameraTimings);
+  const measures = () => performance.getEntriesByName('granitrans-camera', 'measure');
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const {send, files, replies} = harness(t, {received() { now += 25; }});
+  const frames = [];
+  await sendPhoto({send: f => frames.push(f)}, png, 1, () => true, () => {}, 73);
+  assert.deepEqual(header(frames[0]), {...meta, preparationMs:73});
+  await send(frames[0]);
+  assert.equal(measures().length, 0);
+  now += 42;
+  await send(frames[1]);
+  assert.equal(measures().length, 1);
+  const [entry] = measures();
+  assert.equal(entry.duration, 67);
+  assert.deepEqual(entry.detail, {preparationMs:73, transferMs:42, validationMs:25});
+  assert.equal(files.length, 1);
+  assert.equal(replies[0].result, 'ok');
+  await send(JSON.stringify({...meta,id:2}));
+  await send(await png.arrayBuffer());
+  assert.equal(replies[1].result, 'duplicate');
+  assert.equal(measures().length, 1);
+  clearCameraTimings();
+  assert.equal(measures().length, 0);
+});
+
+test('legacy peers and malformed optional timing fields cannot inject metadata into diagnostics', async t => {
+  clearCameraTimings();
+  t.after(clearCameraTimings);
+  const {send, files, replies} = harness(t);
+  const invalid = [undefined, 'private', {file:'private'}, -1, 0.1, idleLifetime + 1];
+  for (const [i, preparationMs] of invalid.entries()) {
+    files.length = 0;
+    const id = i + 1;
+    const frames = [];
+    await sendPhoto({send: f => frames.push(f)}, png, id, () => true, () => {}, preparationMs);
+    assert.deepEqual(header(frames[0]), {...meta, id});
+    await send(JSON.stringify({...meta, id, preparationMs}));
+    await send(frames[1]);
+    assert.equal(replies[i].result, 'ok');
+    const {detail} = performance.getEntriesByName('granitrans-camera','measure')[i];
+    assert.deepEqual(Object.keys(detail).sort(), ['transferMs','validationMs']);
+    assert.ok(Object.values(detail).every(ms => Number.isSafeInteger(ms) && ms >= 0));
+  }
+});
+
+test('camera delivery is independent from User Timing support', async t => {
+  t.mock.method(performance, 'measure', () => { throw Error('unsupported'); });
+  const {send, replies, events} = harness(t);
+  await send(JSON.stringify(meta));
+  await send(await png.arrayBuffer());
+  assert.equal(replies[0].result, 'ok');
+  assert.deepEqual(events.slice(-3), ['listed','ack',false]);
 });
 
 for (const mode of ['tamper','oversize','partial','short','unlisted','cancel','replayed id','too many']) {

@@ -1,4 +1,4 @@
-import {digest} from './link.mjs';
+import {digest, idleLifetime} from './link.mjs';
 import {limit, validatePhoto} from './images.mjs';
 
 export const chunkSize = 16384;
@@ -7,6 +7,29 @@ const maxFiles = 50;
 const maxBatch = 150 * 1024 * 1024;
 const hashes = new WeakMap();
 const identity = /^[0-9a-f]{64}$/;
+const cameraMeasure = 'granitrans-camera';
+
+function validPreparation(ms) {
+  return Number.isSafeInteger(ms) && ms >= 0 && ms <= idleLifetime;
+}
+
+export function clearCameraTimings() {
+  try { performance.clearMeasures(cameraMeasure); } catch {}
+}
+
+function recordTiming(preparationMs, start, lastByte, validated) {
+  // The phone and PC have independent clocks. Only the optional preparation
+  // duration comes from the phone. Never record the header, file or digest.
+  try {
+    if (performance.getEntriesByName(cameraMeasure, 'measure').length >= maxFiles) clearCameraTimings();
+    const detail = {
+      transferMs: Math.round(lastByte - start),
+      validationMs: Math.round(validated - lastByte),
+    };
+    if (validPreparation(preparationMs)) detail.preparationMs = preparationMs;
+    performance.measure(cameraMeasure, {start, end:validated, detail});
+  } catch { /* Optional diagnostics must not interrupt the connection. */ }
+}
 
 export async function isDuplicate(file, hash, files) {
   // A paste, drop or removal can happen while a large file is being hashed.
@@ -32,7 +55,7 @@ export function header(data) {
 
 export function receive(dc, session, {files, attach, busy, pending, progress, next, received}) {
   let meta, chunks = [], total = 0, checking = false, transfers = 0, timer, deadline;
-  let cancelled = false;
+  let cancelled = false, start;
   function clear() {
     clearTimeout(timer);
     meta = null;
@@ -55,6 +78,7 @@ export function receive(dc, session, {files, attach, busy, pending, progress, ne
     try {
       if (checking || !available()) throw Error();
       if (!meta) {
+        start = performance.now();
         meta = header(data);
         if (++transfers !== meta.id || transfers > 100) throw Error();
         session.touch();
@@ -71,7 +95,8 @@ export function receive(dc, session, {files, attach, busy, pending, progress, ne
       progress(Math.floor(100 * total / meta.size));
       if (total !== meta.size) return;
       checking = true;
-      const {id, hash, type} = meta;
+      const lastByte = performance.now();
+      const {id, hash, type, preparationMs} = meta;
       const name = 'Câmara-' + String(next()).padStart(3, '0') + (type === 'image/png' ? '.png' : '.jpg');
       const file = new File(chunks, name, {type});
       chunks = [];
@@ -90,7 +115,9 @@ export function receive(dc, session, {files, attach, busy, pending, progress, ne
         if (!files().includes(file)) throw Error();
       }
       received(duplicate ? null : file);
+      const validated = performance.now();
       dc.send(JSON.stringify({id, hash, result: duplicate ? 'duplicate' : 'ok'}));
+      if (!duplicate) recordTiming(preparationMs, start, lastByte, validated);
       clear();
       session.touch();
     } catch { if (!cancelled) interrupt(); }
@@ -98,14 +125,16 @@ export function receive(dc, session, {files, attach, busy, pending, progress, ne
   return cancel;
 }
 
-export async function sendPhoto(dc, file, id, valid, progress) {
+export async function sendPhoto(dc, file, id, valid, progress, preparationMs) {
   // Read once for hashing and slicing. Hundreds of asynchronous Blob reads can
   // stall when the phone throttles the page. A file is capped at 10 MiB.
   if (!file.size || file.size > limit) throw Error();
   const data = await file.arrayBuffer();
   const hash = await digest(data);
   if (!valid()) throw Error();
-  dc.send(JSON.stringify({id, size:file.size, hash, type:file.type}));
+  const meta = {id, size:file.size, hash, type:file.type};
+  if (validPreparation(preparationMs)) meta.preparationMs = preparationMs;
+  dc.send(JSON.stringify(meta));
   for (let i = 0; i < file.size; i += chunkSize) {
     // Limit both the JS working set and SCTP's outbound queue.
     // Start gently on a new path before filling the steady-state queue.

@@ -149,7 +149,7 @@ export function createExtractionClient(workerUrl, page = window) {
     return signingIn;
   }
 
-  async function extract(file, handle, requestId) {
+  async function extract(file, handle, requestId, onUpstreamTime) {
     const bridge = session;
     if (!active(bridge)) {
       if (bridge) retire(bridge);
@@ -182,6 +182,9 @@ export function createExtractionClient(workerUrl, page = window) {
     const document = result?.documents?.[0];
     if (status === 200 && Array.isArray(result?.documents) && result.documents.length === 1
       && validDocument(document)) {
+      if (Number.isSafeInteger(result.trialUpstreamMs) && result.trialUpstreamMs >= 0) {
+        onUpstreamTime?.(result.trialUpstreamMs);
+      }
       return document;
     }
 

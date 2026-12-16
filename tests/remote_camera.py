@@ -169,7 +169,7 @@ class Trial(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if name == "index.html":
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
-                             "img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'")
+                             "img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -178,7 +178,7 @@ def exercise(pw, samples):
     errors, frames, live_sockets = [], [], set()
     def serve(route):
         url = route.request.url
-        if url == SIGNAL + "/pc" or url.startswith(BASE):
+        if url == SIGNAL + "/pc" or url.startswith((BASE, "blob:" + BASE)):
             return route.continue_()
         errors.append("Unexpected request")
         return route.abort()
@@ -224,7 +224,22 @@ def exercise(pw, samples):
     expect(pc.locator(".app-version")).to_have_text("v0.4.0")
     picture(pc, "01 Desktop")
     button, panel, items = pc.locator("#remote-camera"), pc.locator(".remote-panel"), pc.locator("#file-list li")
+    viewer = pc.locator("#guide-preview")
     capture, send, source = phone.locator("#capture"), phone.locator("#send"), phone.locator("input")
+    def check_timings(count):
+        assert pc.evaluate("""count => {
+            const entries = performance.getEntriesByName('granitrans-camera', 'measure');
+            return entries.length === count && entries.every(({detail, duration}) =>
+                Object.keys(detail).sort().join() === 'preparationMs,transferMs,validationMs' &&
+                Object.values(detail).every(ms => Number.isSafeInteger(ms) && ms >= 0) &&
+                Math.abs(duration - detail.transferMs - detail.validationMs) <= 1.1);
+        }""", count), "Invalid desktop camera measurements"
+        if count:
+            assert phone.evaluate("""() => {
+                const entries = performance.getEntriesByName('granitrans-camera-roundtrip', 'measure');
+                return entries.length === 1 && Number.isFinite(entries[0].duration) &&
+                    entries[0].duration >= 0 && entries[0].detail === null;
+            }"""), "Invalid phone round-trip measurement"
     def pair(initial=False):
         button.click()
         url = decode(pc)
@@ -270,6 +285,7 @@ def exercise(pw, samples):
         send.click()
         expect(phone.locator("#status")).to_contain_text("já está" if duplicate else "recebida", timeout=25000)
         expect(items).to_have_count(count)
+        check_timings(count)
         assert len(frames)==2
         if not duplicate:
             a, b = [p.evaluate("metrics") for p in (pc,phone)]
@@ -280,10 +296,31 @@ def exercise(pw, samples):
     select(synthetic(0))
     expect(capture).to_contain_text("Repetir")
     expect(items).to_have_count(0)
+    check_timings(0)
     photos = []
     for n in range(1,11):
         photo = synthetic(n, large=n>=2)
         photos.append(upload(photo, n))
+        if n == 1:
+            assert not pc.evaluate("""performance.getEntriesByType('resource').some(
+                e => /guide-preview[.](mjs|css)|pdfjs/.test(e.name))""")
+            items.first.locator("button.file-name").click()
+            expect(viewer).to_be_visible()
+            expect(viewer).to_have_attribute("data-state", "ready")
+            expect(viewer.locator(".gp-position")).to_have_text("1/1")
+        if n == 2:
+            # A second 3 MiB transfer must not dismiss or replace the open guide.
+            expect(viewer).to_be_visible()
+            expect(viewer).to_have_attribute("data-state", "ready")
+            expect(viewer.locator(".gp-position")).to_have_text("1/2")
+            expect(viewer.locator(".gp-name")).to_have_text("Câmara-001.jpg")
+            expect(phone.locator("#connection")).to_have_text("Computador ligado")
+            picture(pc, "05a Pré-visualização durante a receção")
+            viewer.locator('[data-gp="close"]').click()
+            expect(viewer).to_be_hidden()
+            expect(panel).to_contain_text("Telemóvel ligado")
+            expect(capture).to_be_enabled()
+            assert not live_sockets and len(frames) == 2
         if n == 3:
             picture(pc, "05 Receção")
             picture(phone, "06 Confirmação")
@@ -373,10 +410,12 @@ def exercise(pw, samples):
     pc.locator("#new-packing-list").click()
     pc.locator("#cancel-new-list").click()
     expect(panel).to_contain_text("Telemóvel ligado")
+    assert pc.evaluate("performance.getEntriesByName('granitrans-camera', 'measure').length") == 12
     pc.locator("#new-packing-list").click()
     pc.locator("#confirm-new-list").click()
     expect(items).to_have_count(0)
     expect(capture).to_be_hidden()
+    check_timings(0)
     pair()
     thumb = BytesIO()
     Image.new("RGB",(122,244),"white").save(thumb, "PNG")
@@ -384,6 +423,7 @@ def exercise(pw, samples):
     send.click()
     expect(items.last).to_contain_text("Câmara-001.png")
     expect(phone.locator("#status")).to_contain_text("recebida")
+    check_timings(1)
     pc.locator("#analyze-guides").click()  # isolated replacement has no network code
     expect(capture).to_be_hidden()
     expect(button).to_be_visible()
@@ -427,7 +467,7 @@ def exercise(pw, samples):
     pc.close()
     expect(capture).to_be_hidden()
     assert not errors, errors
-    print("PASS: lost ack / retry, disconnect, invalid bytes, oversize, partial, manual files,"
+    print("PASS: preview during live transfer, local camera timings, lost ack / retry, disconnect, invalid bytes, oversize, partial, manual files,"
           " ordering, expiry, fresh list, offline analysis stub, QR replay, standalone layout, mobile.")
     browser.close()
 

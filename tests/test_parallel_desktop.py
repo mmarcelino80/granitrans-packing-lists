@@ -150,6 +150,67 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await page.locator("#analyze-guides").click()
         await expect(page.locator("#analyze-guides")).to_be_enabled(timeout=15000)
 
+    async def test_preview_keeps_approval_and_removing_a_guide_reopens_only_its_discharge(self):
+        page = await self.open_app()
+        # Two documents for Negrais and one independent discharge in Santiago.
+        await self.analyze_file(page, [self.files[i] for i in (0, 2, 3)])
+        metrics = await self.measurement(page, 3)
+        for key in ("preparationMs", "loginMs", "catalogMs", "groupingMs", "displayMs"):
+            self.assertGreaterEqual(metrics[key], 0)
+            self.assertLessEqual(metrics[key], metrics["duration"] + 1)
+        self.assertEqual(len(metrics["requestMs"]), 3)
+        self.assertEqual(metrics["upstreamMs"], [])  # This fixture has no provider clock.
+        cards = page.locator(".logistics-document")
+        await expect(cards.locator("h3")).to_have_text([
+            "PACKING LIST - Descarga em Negrais", "PACKING LIST - Descarga en Santiago",
+        ])
+        for card in (cards.first, cards.last):
+            await card.get_by_role("button", name="Aprovar", exact=True).click()
+        approved = page.get_by_role("button", name="Aprovado", exact=True)
+        download = page.get_by_role("button", name="Descarregar PDF", exact=True)
+        await expect(approved).to_have_count(2)
+        output = cards.locator("textarea")
+        original = await output.evaluate_all("els => els.map(el => el.value)")
+        calls = self.worker_calls.copy()
+
+        viewer = page.locator("#guide-preview")
+        rows = page.locator("#file-list li")
+        await rows.first.locator(".view-guide").click()
+        await expect(viewer).to_have_attribute("data-state", "ready", timeout=15000)
+        await viewer.locator('[data-gp="rotate"]').click()
+        await viewer.locator('[data-gp="zoom-in"]').click()
+        await page.keyboard.press("ArrowRight")
+        await expect(viewer.locator(".gp-position")).to_have_text("2/3")
+        await expect(viewer.locator(".gp-name")).to_have_text(self.files[2]["name"])
+        await expect(viewer).to_have_attribute("data-state", "ready", timeout=15000)
+        await page.keyboard.press("Escape")
+        await expect(viewer).to_be_hidden()
+        await expect(approved).to_have_count(2)
+        await expect(download.first).to_be_enabled()
+        await expect(download.last).to_be_enabled()
+        self.assertEqual(await output.evaluate_all("els => els.map(el => el.value)"), original)
+        self.assertEqual(await self.measurement(page, 3), metrics)
+
+        await rows.nth(1).locator("button.file-name").click()
+        await expect(viewer).to_have_attribute("data-state", "ready", timeout=15000)
+        await viewer.locator('[data-gp="remove"]').click()
+        await expect(rows).to_have_count(2)
+        await expect(viewer.locator(".gp-position")).to_have_text("2/2")
+        await expect(viewer.locator(".gp-name")).to_have_text(self.files[3]["name"])
+        await viewer.locator('[data-gp="close"]').click()
+        await expect(viewer.locator(".gp-stage canvas")).to_have_count(0)
+        await expect(cards.first.get_by_role("button", name="Aprovar", exact=True)).to_be_enabled()
+        await expect(download.first).to_be_disabled()
+        self.assertIn("GT 001/26", await output.first.input_value())
+        self.assertNotIn("GT 003/26", await output.first.input_value())
+        await expect(cards.last.get_by_role("button", name="Aprovado", exact=True)).to_be_disabled()
+        await expect(download.last).to_be_enabled()
+        await expect(output.last).to_have_value(original[1])
+        self.assertEqual(self.worker_calls, calls)
+        stats = json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])
+        self.assertEqual((stats["quota"], len(stats["openAI"])), (3, 3))
+        self.assertEqual(self.unexpected, [])
+
     async def test_new_list_after_approval_clears_edits_and_preserves_pdf_session_and_quota(self):
         page = await self.open_app()
         await self.context.add_cookies([{

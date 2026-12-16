@@ -44,6 +44,41 @@ let extractionClient;
 let logistics;
 let catalog;
 let camera, openingCamera, receivingPhoto = false;
+let guidePreview;
+let previewRequest = 0;
+
+async function previewGuide(file, opener) {
+  if (small.matches || !state.guides.includes(file)) return;
+  const request = ++previewRequest;
+  try {
+    const { createGuidePreview } = await import('./guide-preview.mjs');
+    if (request !== previewRequest || small.matches || !state.guides.includes(file)) return;
+    guidePreview ??= createGuidePreview({
+      files: () => state.guides, remove: removeGuide, canRemove: () => !state.analyzing,
+    });
+    guidePreview.open(file, opener);
+  } catch {
+    if (request === previewRequest) setMessage(ui['file-error'], 'Não foi possível abrir o visualizador local.');
+  }
+}
+
+function removeGuide(file) {
+  const index = state.guides.indexOf(file);
+  if (index < 0) return;
+  state.guides.splice(index, 1);
+  renderGuides();
+  logistics?.render();
+  if (!document.querySelector('dialog[open]')) {
+    const row = ui['file-list'].children[Math.min(index, state.guides.length - 1)];
+    (row?.querySelector('.remove-button') ?? ui.guides).focus();
+  }
+}
+
+small.addEventListener('change', () => {
+  ++previewRequest;
+  guidePreview?.close();
+  if (state.guides.length) renderGuides();
+});
 function closeCamera(newList = false) {
   openingCamera?.close();
   openingCamera = null;
@@ -175,18 +210,26 @@ function addDestination(event) {
 function renderGuides() {
   const list = ui['file-list'];
   list.hidden = !state.guides.length;
-  list.replaceChildren(...state.guides.map((file, index) => {
+  list.replaceChildren(...state.guides.map((file) => {
     const item = element('li');
-    const name = element('span', 'file-name', file.name);
+    item.append(icon('file-earmark-text'));
+    if (small.matches) {
+      item.append(element('span', 'file-name', file.name));
+    } else {
+      const name = action('file-name', file.name);
+      const eye = action('view-guide', '', 'guide-eye');
+      eye.setAttribute('aria-label', 'Pré-visualizar ' + file.name);
+      for (const control of [name, eye]) {
+        control.title = 'Pré-visualizar ' + file.name;
+        control.setAttribute('aria-haspopup', 'dialog');
+        control.addEventListener('click', () => previewGuide(file, control));
+      }
+      item.append(name, eye);
+    }
     const remove = action('remove-button', '', 'x-lg');
     remove.setAttribute('aria-label', 'Remover ' + file.name);
-    remove.addEventListener('click', () => {
-      state.guides.splice(index, 1);
-      renderGuides();
-      logistics?.render();
-      (list.children[Math.min(index, state.guides.length - 1)]?.querySelector('button') ?? ui.guides).focus();
-    });
-    item.append(icon('file-earmark-text'), name, remove);
+    remove.addEventListener('click', () => removeGuide(file));
+    item.append(remove);
     return item;
   }));
   renderDemoControls();
@@ -477,6 +520,8 @@ ui['clear-demo'].addEventListener('click', () => {
 });
 
 function resetShipment(date) {
+  ++previewRequest;
+  guidePreview?.close();
   closeCamera(true);
   state.demo = false;
   state.route = [];
@@ -507,10 +552,12 @@ const reviewFields = [
 ];
 
 function analysisControls() {
+  guidePreview?.sync();
   ui['remote-camera'].disabled = state.analyzing || state.demo || Boolean(openingCamera);
   catalog?.updateControls();
   ui['new-packing-list'].disabled = state.analyzing;
   ui['analyze-guides'].disabled = !extractionClient || state.demo || receivingPhoto
+    || (extractionConfig.cameraTrial && (small.matches || !extractionConfig.analysisEnabled))
     || !state.guides.length || state.analyzing || Boolean(state.review && !state.failedAnalysis);
   ui['continue-manual'].hidden = !state.failedAnalysis || state.analyzing;
   ui['discard-review'].disabled = state.analyzing;
@@ -672,11 +719,18 @@ function analysisSummary(total, { completed, failed, reused }, detail) {
   return [summary, cached, detail].filter(Boolean).join(' ');
 }
 
-ui['analyze-guides'].addEventListener('click', async () => {
+ui['analyze-guides'].addEventListener('click', async (event) => {
   const started = performance.now();
   if (!extractionClient || state.demo || state.analyzing || receivingPhoto
     || (state.review && !state.failedAnalysis) || !state.guides.length) return;
   const files = [...state.guides];
+  if (extractionConfig.cameraTrial) {
+    if (!event.isTrusted || !extractionConfig.analysisEnabled || small.matches) return;
+    if (files.length > 3) {
+      setMessage(ui['analysis-status'], 'O ensaio permite até três guias. Retire os anexos a mais antes de analisar.');
+      return;
+    }
+  }
   if (!logistics && files.length > 5) {
     setMessage(ui['analysis-status'], 'Selecione até cinco guias por análise.');
     return;
@@ -689,6 +743,8 @@ ui['analyze-guides'].addEventListener('click', async () => {
   const selected = (file) => state.guides.includes(file);
   const counts = { completed: 0, failed: 0, reused: 0 };
   const timings = [];
+  const upstreamMs = [];
+  const phases = { preparationMs: 0, catalogMs: 0, groupingMs: 0, displayMs: 0 };
   let loginMs = 0;
   let token;
   let status = '';
@@ -703,6 +759,7 @@ ui['analyze-guides'].addEventListener('click', async () => {
       loginMs = performance.now() - loginStart;
     }
     const ready = new Map();
+    const preparing = performance.now();
     const failures = new Map();
     const existing = new Set(state.review?.documents.map(({ id }) => id));
     let skipped = false;
@@ -730,6 +787,7 @@ ui['analyze-guides'].addEventListener('click', async () => {
       }
     }
     const queue = [...groups];
+    phases.preparationMs = performance.now() - preparing;
     // Keep original queue indices for diagnostics and ordering. A cached result
     // must not enter this run's progress, throughput or number of successes.
     const reused = new Set(queue.filter(([id]) => state.completedGuides.has(id)).map(([id]) => id));
@@ -764,7 +822,7 @@ ui['analyze-guides'].addEventListener('click', async () => {
           state.guideAttempts.set(id, attempt);
           const sent = performance.now();
           try {
-            document = await extractionClient.extract(file, token, attempt.id);
+            document = await extractionClient.extract(file, token, attempt.id, ms => { upstreamMs[index] = ms; });
           } finally {
             timings[index] = Math.round(performance.now() - sent);
           }
@@ -800,12 +858,16 @@ ui['analyze-guides'].addEventListener('click', async () => {
     progress();
     await Promise.all(Array.from({ length: Math.min(queue.length, desktop ? 3 : 1) }, consume));
     const ordered = queue.map(([id]) => ready.get(id)).filter(Boolean);
-    if (desktop && ordered.length) await catalog?.refresh();
+    if (desktop && ordered.length) {
+      const start = performance.now();
+      await catalog?.refresh();
+      phases.catalogMs = performance.now() - start;
+    }
     const documents = ordered.filter(({ files }) => files.some(selected)).map(({ document }) => document);
     const pending = [...failures.values()].filter(({ files }) => files.some(selected));
     state.failedAnalysis = pending.length > 0;
     if (logistics) {
-      logistics.receive(ordered);
+      logistics.receive(ordered, desktop ? phases : undefined);
     } else if (documents.length) {
       const firstReview = !state.review;
       if (firstReview) state.review = prepareReview({ documents }, state.route);
@@ -850,8 +912,9 @@ ui['analyze-guides'].addEventListener('click', async () => {
         status = files.some(selected) ? analysisSummary(total, counts, status) : 'Análise cancelada. As guias foram removidas.';
         // Numeric diagnostics only, in memory for this page. No content or identifiers.
         performance.clearMeasures('granitrans-analysis');
+        for (const key of Object.keys(phases)) phases[key] = Math.round(phases[key] * 10) / 10;
         performance.measure('granitrans-analysis', { start: started, duration: total,
-          detail: { loginMs: Math.round(loginMs), requestMs: timings } });
+          detail: { loginMs: Math.round(loginMs), requestMs: timings, upstreamMs, ...phases } });
       }
       setMessage(ui['analysis-status'], status);
     }
@@ -927,6 +990,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   newList.hidden = small.matches;
   small.addEventListener('change', () => {
     newList.hidden = small.matches;
+    if (extractionConfig.cameraTrial) analysisControls();
     if (small.matches) dialog.close();
   });
   newList.addEventListener('click', () => {
@@ -995,6 +1059,12 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   };
   catalog = createCatalogUI({ small, analyzing: () => state.analyzing, changed: () => logistics.render() });
   ui['guides-processing-note'].textContent = 'Adicione as guias e selecione Analisar guias.';
+  if (extractionConfig.cameraTrial) {
+    ui['analysis-actions'].hidden = !extractionConfig.analysisEnabled;
+    ui['guides-processing-note'].textContent = extractionConfig.analysisEnabled
+      ? 'Ensaio · Até três guias. Só «Analisar guias» envia os anexos para leitura. O catálogo fica neste computador.'
+      : 'Ensaio · Câmara, pré-visualização e catálogo local disponíveis. Análise desativada.';
+  }
 }
 renderMaterials();
 refreshDocument();

@@ -7,12 +7,14 @@ const preview = get('#preview'), capture = get('#capture'), send = get('#send');
 const input = get('input'), status = get('#status'), bar = get('progress');
 const disconnect = get('#end'), connection = get('#connection'), hint = get('#hint');
 let file, timer, active = true, sending = false, attempt = 0, retired = 0, expected;
+let preparationMs, sendStart;
 function clear() {
   clearTimeout(timer);
   if (preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
   preview.removeAttribute('src');
   preview.hidden = send.hidden = bar.hidden = true;
   file = expected = null;
+  preparationMs = sendStart = undefined;
   sending = false;
   input.value = '';
 }
@@ -41,8 +43,10 @@ function ready(dc, session) {
     capture.disabled = true;
     status.textContent = 'A preparar a fotografia…';
     try {
+      const start = performance.now();
       const photo = await preparePhoto(original, preview);
       if (!session.check()) return clear();
+      preparationMs = Math.round(performance.now() - start);
       file = photo.file;
       preview.hidden = send.hidden = send.disabled = false;
       capture.textContent = 'Repetir fotografia';
@@ -59,6 +63,7 @@ function ready(dc, session) {
   };
   send.onclick = async () => {
     if (!file || sending || send.disabled || !session.touch()) return;
+    sendStart = performance.now();
     sending = capture.disabled = send.disabled = true;
     expected = null;
     status.textContent = 'A enviar…';
@@ -69,7 +74,7 @@ function ready(dc, session) {
     const valid = () => active && sending && session.check() && Date.now() < until && dc.readyState === 'open';
     timer = setTimeout(() => session.stop(), 45000);
     try {
-      expected = await sendPhoto(dc, file, ++attempt, valid, value => { bar.value = value; });
+      expected = await sendPhoto(dc, file, ++attempt, valid, value => { bar.value = value; }, preparationMs);
       if (!active) return;
       clearTimeout(timer);
       status.textContent = 'A aguardar confirmação do computador…';
@@ -92,6 +97,12 @@ function ready(dc, session) {
       if (Number.isSafeInteger(id) && id > 0 && (id < attempt || id <= retired)) return;
       if (!file || !expected || id !== attempt || hash !== expected ||
           !['ok','duplicate'].includes(result)) throw Error();
+      // Local round trip, including hashing, PC validation and acknowledgement.
+      // A missing User Timing implementation must never affect delivery.
+      try {
+        performance.clearMeasures('granitrans-camera-roundtrip');
+        performance.measure('granitrans-camera-roundtrip', {start:sendStart});
+      } catch {}
       session.touch();
       clear();
       capture.disabled = false;

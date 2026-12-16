@@ -8,7 +8,19 @@ A PR começa na revisão `b394da3d26ed18440baa7e6de704fb41e4baa2cd`. Mantém QR 
 2. Na mesma rede Wi-Fi, leia o QR com a câmara normal do iPhone ou Android. Confirme o endereço e abra no Safari ou Chrome. Não fotografe o QR para o guardar. Não o partilhe.
 3. Quando aparecer **Computador ligado**, toque em **Fotografar guia**. Fotografe a folha inteira, com luz uniforme. A preferência pela câmara traseira depende do seletor nativo.
 4. Amplie se necessário e confirme códigos, letras pequenas e margens. Escolha **Repetir fotografia** ou **Enviar para o computador**. Só avance depois de **Guia recebida no computador** ou da indicação de que já existe na lista.
-5. Escolha **Fotografar outra guia** para repetir sem um novo QR. Desligue quando terminar. Verifique a lista de anexos antes de escolher **Analisar guias**. No ambiente isolado de ensaio a análise e o catálogo estão indisponíveis.
+5. Escolha **Fotografar outra guia** para repetir sem um novo QR. Desligue quando terminar. Verifique a lista de anexos antes de escolher **Analisar guias**. A mensagem junto à lista indica se o ensaio já permite análise.
+
+## Conferência local no computador
+
+O nome e o olho junto a cada anexo abrem o original, também depois de uma análise. Use as setas para mudar de guia e Page Up ou Page Down para mudar de página. A roda amplia a zona apontada e o arrasto desloca a folha. Use R para rodar, 1 para o tamanho original, 0 para ajustar e Escape para fechar. A rotação não modifica a imagem enviada para leitura. Remover tem o mesmo efeito na janela e na lista, incluindo a revisão da descarga afetada.
+
+O módulo e a folha de estilos do visualizador só são pedidos ao abrir uma guia. Para um PDF, o leitor carrega localmente os módulos, fontes e descodificadores JavaScript de `pdfjs-dist@6.5.438` em `assets/pdfjs/`, com as licenças da distribuição. Os três módulos minificados de `build/` conservam os bytes originais e omitem `.min` no nome. A página é desenhada num canvas sem formulários interativos ou ligações. A aplicação não guarda uma cópia do documento. O original permanece na lista até à remoção ou à criação de uma nova lista.
+
+## Ensaio de leitura
+
+O empacotador mantém o modo inicial de transferência por omissão. Com o endereço de sinalização do ensaio, `--mode catalog` permite instalar o catálogo local e verificar os anexos com a análise desativada. Só usar `--mode full` após validar o [serviço independente de leitura](trial/README.md). O pacote usa uma lista explícita de recursos. Nunca incluir o CSV, o diretório de trabalho ou ficheiros de configuração privados. Instalar o catálogo nas Definições do Edge na origem de ensaio, separada da produção. Usar até três originais escolhidos pelo operador. A leitura exige o clique em **Analisar guias**.
+
+As medições de desempenho ficam na memória da página e contêm apenas tempos. Em `granitrans-camera`, a preparação no telefone é comunicada como duração, a transferência é medida entre a chegada do cabeçalho e a do último bloco e a validação é medida no computador. Não se subtraem relógios de dispositivos diferentes. Em `granitrans-analysis`, os tempos por pedido e por resposta validada do fornecedor podem sobrepor-se. A apresentação mede a atualização da interface, sem estimar o tempo de pintura do monitor. A resposta do fornecedor inclui validação no serviço de leitura.
 
 O seletor normal permite usar a resolução da câmara e dispensa uma instalação. O acesso direto a uma câmara de vídeo exigiria outra autorização e a captura de um fotograma poderia perder detalhe. Mantém-se um toque explícito de envio depois da conferência. Não há toque de confirmação adicional para voltar a fotografar. O sistema pode conservar a fotografia ou metadados EXIF, incluindo localização, consoante as definições. Os originais compatíveis mantêm esses metadados, tal como os anexos manuais.
 
@@ -50,7 +62,7 @@ Uma página em loopback não está acessível no telefone. Uma origem HTTP por I
 2. Após autorização, preparar os recursos isolados descritos em [sinalização](signal/README.md), incluindo Access para o PC e verificação de JWT. Associar o domínio exato da página à sinalização. Verificar as recusas sem sessão e a negociação com conta permitida. Não reutilizar credenciais da extração.
 3. Abrir o endereço HTTPS do ensaio no Edge. Usar uma folha fictícia com letras pequenas, zeros à esquerda e texto nos quatro cantos. Repetir em Safari no iPhone e Chrome Android, vertical e horizontal, com a rede da empresa. Testar a passagem a segundo plano, uma chamada, o bloqueio do ecrã, a perda de Wi-Fi e uma tentativa de outro telefone. Conferir a fotografia no PC. Repetir em modo instalado de teste antes da aprovação.
 4. Se a janela não abrir ou o QR não aparecer, verificar os requisitos do Access e de janelas do Edge. Se o QR for lido mas os dispositivos não se ligarem, confirmar com a equipa de rede as políticas de isolamento, mDNS, ICE, UDP e VPN. Não desativar proteções. Se não existir caminho direto, manter a anexação manual. Um relay TURN ou armazenamento intermediário exigiriam nova avaliação e autorização prévia.
-5. No fim, desativar os dois endereços de teste, fechar as sessões e remover apenas os recursos temporários autorizados. Não apagar dados do site de produção.
+5. No fim, desativar os endereços de teste, fechar as sessões e remover apenas os recursos temporários autorizados. Seguir também a remoção no [procedimento da leitura](trial/README.md) caso este serviço esteja ativo. Não apagar dados do site de produção.
 
 ## Publicação e reversão · requerem aprovação separada
 

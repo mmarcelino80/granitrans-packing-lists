@@ -1,6 +1,6 @@
 import {connect} from './link.mjs';
 import {draw} from './qr.mjs';
-import {receive} from './transfer.mjs';
+import {receive, clearCameraTimings} from './transfer.mjs';
 
 export function install({button, small, files, attach, busy, pending}) {
   const panel = document.createElement('div');
@@ -97,5 +97,5 @@ export function install({button, small, files, attach, busy, pending}) {
       },
     });
   }
-  return {start, reset, newList() { reset(); number = 0; }};
+  return {start, reset, newList() { reset(); number = 0; clearCameraTimings(); }};
 }
