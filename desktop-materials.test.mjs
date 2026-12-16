@@ -12,6 +12,13 @@ const lines = (rows, language) => desktopMaterials(rows, language).map((row) => 
 const total = (quantity, unit = 'Chapas', scope = 'document') => ({ scope, unit, quantity });
 const guide = (rows, totals) => ({ unloadingWarehouse: 'Negrais', pages: [{ lines: rows }], totals });
 
+test('only the unprotected generic Portuguese marble prefix is accented', () => {
+  const raw = { ...slab, commercialName:null, description:'MARMORE MODELO TESTE 002' };
+  assert.match(lines([raw], 'pt')[0], /MÁRMORE MODELO TESTE 002/);
+  assert.match(lines([{...raw, commercialName:'MARMORE MODELO'}], 'pt')[0], /MARMORE MODELO/);
+  assert.equal(raw.description, 'MARMORE MODELO TESTE 002');
+});
+
 test('five lots collapse without discarding model numbers, sizes, accents or final customer', () => {
   const rows = ['ch', 'CH.', 'Chapa', 'CHAPAS', 'chs'].map((unit, index) => ({
     ...slab, unit, quantity: '1,00', client: 'FICTÍCIO',
@@ -276,4 +283,22 @@ test('conflicting supplementary measurements do not affect physical quantity or 
   assert.equal(row.quantity, '1');
   assert.ok(row.issues.some((issue) => issue.field === 'area'));
   assert.equal(lines([row, row]).length, 2);
+});
+
+test('supplementary areas may be printed at lower precision, actual area shipments stay exact', () => {
+  const sheets = [{ ...slab, notes: 'Quant: 1,124' }, { ...slab, notes: 'Quant: 2,111' }];
+  const printed = (q) => [total(q, 'm²')];
+  assert.deepEqual(desktopTotalsWarnings(guide(sheets, printed('3,24'))), []);
+  assert.equal(desktopTotalsWarnings(guide(sheets, printed('3,23'))).length, 1);
+  assert.equal(desktopTotalsWarnings(guide(sheets, printed('3,240'))).length, 1);
+  const sold = [{ ...slab, unit: 'm²', quantity: '3,235' }];
+  assert.equal(desktopTotalsWarnings(guide(sold, printed('3,24'))).length, 1);
+  assert.deepEqual(desktopTotalsWarnings(guide(sold, printed('3,235'))), []);
+});
+
+test('backing with named material preserves designation and explicit count', () => {
+  const rows = [{ ...slab, description: '3 chapas de DEMO de encosto 009', quantity: '1' }];
+  assert.deepEqual(lines(rows), ['3 ch de DEMO de encosto 009']);
+  assert.deepEqual(desktopTotalsWarnings(guide(rows, [total('3')])), []);
+  assert.match(lines(rows, 'es')[0], /3 ch de DEMO de copete 009/u);
 });

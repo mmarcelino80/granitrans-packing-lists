@@ -1,11 +1,51 @@
 const LOGIN_TIMEOUT = 120_000;
 const EXTRACTION_TIMEOUT = 55_000;
+const TRIAL_TIMEOUT = 110_000;
 const LOGIN_ERROR = 'A autenticação não foi concluída. Volte a analisar para iniciar sessão.';
 const EXPIRED_SESSION = 'A sessão de análise terminou. Volte a analisar para iniciar sessão.';
 const UNKNOWN_RESULT = 'Não foi possível confirmar o resultado da guia. Volte a analisar para consultar a mesma tentativa.';
 const RETRYABLE_STATUS = new Map([
   ['extraction_rejected', 502], ['extraction_busy', 503], ['invalid_extraction', 502],
 ]);
+
+// Keep diagnostics independent of the guide, result body, request ID, URL,
+// cookie and credentials. Only allowlisted codes and numeric timings escape.
+const errorCodes = new Set([
+  'duplicate_request', 'trial_limit', 'trial_unavailable', 'ambiguous_request',
+  'extraction_rejected', 'extraction_busy', 'invalid_extraction', 'extraction_refused',
+  'extraction_timeout', 'extraction_transport', 'extraction_token_limit', 'extraction_incomplete',
+  'bridge_timeout', 'bridge_transport', 'invalid_image', 'image_too_large', 'document_too_large',
+  'unsupported_media_type', 'invalid_document_signature', 'empty_document', 'unreadable_document',
+  'unreadable_pdf', 'empty_pdf', 'too_many_pages', 'invalid_name', 'invalid_request_id',
+]);
+const stages = new Set(['auth', 'read', 'quota', 'prepare', 'upstream']);
+const milliseconds = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+const http = n => Number.isSafeInteger(n) && n >= 100 && n <= 599 ? n : null;
+
+function diagnostics(start, {status, result, bridgeMs} = {}, localCode) {
+  const timing = result?.trialMetrics;
+  const success = localCode === 'completed';
+  const stage = stages.has(timing?.phase) ? timing.phase : null;
+  const supplied = result?.diagnosticCode ?? result?.code;
+  const code = localCode ?? (status === 401 || status === 403 || stage === 'auth' ? 'authentication'
+    : errorCodes.has(supplied) ? supplied
+    : status === 429 ? 'quota_exhausted' : status === 200 ? 'invalid_extraction'
+      : status === 0 ? 'bridge_transport' : 'ambiguous_request');
+  const phase = success ? 'complete' : stage ?? (code === 'authentication' ? 'auth' : 'bridge');
+  let attempt = 'unknown';
+  if (success) attempt = 'completed';
+  else if (stage === 'upstream' || stage === 'prepare' || code === 'duplicate_request') attempt = 'reserved';
+  else if (stage === 'quota' || status === 429) attempt = 'blocked';
+  else if (phase === 'auth' || phase === 'read' || code === 'not_sent') attempt = 'not_sent';
+  return {
+    code, phase, attempt, status: http(status), providerStatus: http(timing?.providerStatus),
+    durationMs: Math.max(0, Math.round(performance.now() - start)),
+    bridgeMs: milliseconds(bridgeMs), workerMs: milliseconds(timing?.workerMs),
+    authMs: milliseconds(timing?.authMs), readMs: milliseconds(timing?.readMs),
+    quotaMs: milliseconds(timing?.quotaMs), prepareMs: milliseconds(timing?.prepareMs),
+    upstreamMs: milliseconds(result?.trialUpstreamMs),
+  };
+}
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -88,13 +128,13 @@ export function createExtractionClient(workerUrl, page = window) {
         page.clearInterval(watcher);
         page.clearTimeout(timer);
       }
-      function fail() {
+      function fail(reason = 'client_timeout') {
         cleanup();
-        reject(new Error(failureMessage));
+        reject(Object.assign(new Error(failureMessage), { reason }));
       }
       function expired() {
         if (!bridge.popup.closed && Date.now() < deadline) return false;
-        fail();
+        fail(bridge.popup.closed ? 'bridge_closed' : 'client_timeout');
         return true;
       }
       function receive(event) {
@@ -110,7 +150,7 @@ export function createExtractionClient(workerUrl, page = window) {
       try {
         send?.();
       } catch {
-        fail();
+        fail('not_sent');
       }
     });
   }
@@ -123,47 +163,66 @@ export function createExtractionClient(workerUrl, page = window) {
     const nonce = page.crypto.randomUUID();
     const endpoint = new URL('/auth', url);
     endpoint.searchParams.set('nonce', nonce);
+    const start = performance.now();
     const popup = page.open(endpoint.href, '_blank', 'popup,width=440,height=575');
-    if (!popup) return Promise.reject(new Error('Autorize a abertura da janela de autenticação.'));
+    if (!popup) {
+      const error = new Error('Autorize a abertura da janela de autenticação.');
+      if (desktop) error.diagnostic = diagnostics(start, {}, 'authentication');
+      return Promise.reject(error);
+    }
 
     const bridge = { popup, nonce, handle: Symbol(), expiresAt: 0, pending: new Set(), desktop };
     signingIn = waitForMessage(bridge, {
       duration: LOGIN_TIMEOUT,
       failureMessage: LOGIN_ERROR,
       accepts: ({ type }) => type === 'granitrans:session' || type === 'granitrans:auth-error',
-    }).then(({ type, expiresAt }) => {
+    }).then(({ type, expiresAt, trial, status }) => {
       if (type === 'granitrans:auth-error') {
-        throw new Error('Não foi possível autorizar esta conta. Confirme o acesso e volte a analisar.');
+        const error = new Error('Não foi possível autorizar esta conta. Confirme o acesso e volte a analisar.');
+        if (desktop) error.diagnostic = diagnostics(start, {status}, 'authentication');
+        throw error;
       }
       if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || popup.closed) {
         throw new Error(LOGIN_ERROR);
       }
       bridge.expiresAt = expiresAt;
+      bridge.trial = trial === true;
       bridge.confirmed = true;
       session = bridge;
       return begin(bridge, desktop);
     }).catch((error) => {
       retire(bridge);
+      if (desktop) error.diagnostic ??= diagnostics(start, {}, 'authentication');
       throw error;
     }).finally(() => { signingIn = null; });
     return signingIn;
   }
 
-  async function extract(file, handle, requestId, onUpstreamTime) {
+  async function extract(file, handle, requestId, onUpstreamTime, onDiagnostic) {
+    const start = performance.now();
     const bridge = session;
+    const trial = bridge?.desktop && bridge.trial;
+    function failure(error, code, reply) {
+      error.diagnostic = diagnostics(start, reply, code);
+      if (trial && error.diagnostic.attempt === 'reserved') error.alreadyAccepted = true;
+      onDiagnostic?.(error.diagnostic);
+      return error;
+    }
     if (!active(bridge)) {
       if (bridge) retire(bridge);
-      throw new Error(EXPIRED_SESSION);
+      throw failure(new Error(EXPIRED_SESSION), 'authentication');
     }
-    if (bridge.handle !== handle) throw new Error(EXPIRED_SESSION);
-    if (bridge.pending.has(requestId) || bridge.pending.size >= (bridge.desktop ? 3 : 1)) throw new Error('Já existe uma guia em análise nesta sessão.');
+    if (bridge.handle !== handle) throw failure(new Error(EXPIRED_SESSION), 'authentication');
+    if (bridge.pending.has(requestId) || bridge.pending.size >= (bridge.desktop ? 3 : 1)) {
+      throw failure(new Error('Já existe uma guia em análise nesta sessão.'), 'not_sent');
+    }
 
     bridge.pending.add(requestId);
     let reply;
     try {
       reply = await waitForMessage(bridge, {
-        duration: EXTRACTION_TIMEOUT,
-        failureMessage: UNKNOWN_RESULT,
+        duration: trial ? TRIAL_TIMEOUT : EXTRACTION_TIMEOUT,
+        failureMessage: trial ? 'A comunicação foi interrompida. Faturação por confirmar.' : UNKNOWN_RESULT,
         accepts: (data) => data.type === 'granitrans:result' && data.requestId === requestId,
         send: () => bridge.popup.postMessage({
           type: 'granitrans:extract', nonce: bridge.nonce, requestId, file,
@@ -173,7 +232,8 @@ export function createExtractionClient(workerUrl, page = window) {
     } catch (error) {
       // A completion was never relayed. Retire this channel before retrying the same attempt ID.
       retire(bridge);
-      throw error;
+      if (trial && error.reason === 'client_timeout') error.message = 'A análise excedeu o tempo disponível. Faturação por confirmar.';
+      throw failure(error, error.reason);
     } finally {
       bridge.pending.delete(requestId);
     }
@@ -185,6 +245,7 @@ export function createExtractionClient(workerUrl, page = window) {
       if (Number.isSafeInteger(result.trialUpstreamMs) && result.trialUpstreamMs >= 0) {
         onUpstreamTime?.(result.trialUpstreamMs);
       }
+      onDiagnostic?.(diagnostics(start, reply, 'completed'));
       return document;
     }
 
@@ -197,11 +258,14 @@ export function createExtractionClient(workerUrl, page = window) {
     // valid document or an explicit response from the authenticated endpoint.
     bridge.confirmed &&= Boolean(hasApiError && !sessionExpired
       && (status < 500 || RETRYABLE_STATUS.get(result.code) === status));
-    const error = new Error(sessionExpired ? EXPIRED_SESSION : hasApiError ? result.error : UNKNOWN_RESULT);
+    const uncertain = result?.diagnosticCode === 'bridge_timeout' ? 'A análise excedeu o tempo disponível.'
+      : status === 200 ? 'A resposta recebida é inválida.' : 'Falhou a comunicação com o serviço.';
+    const fallback = trial ? uncertain + ' Faturação por confirmar.' : UNKNOWN_RESULT;
+    const error = new Error(sessionExpired ? EXPIRED_SESSION : hasApiError ? result.error : fallback);
     error.alreadyAccepted = Boolean(hasApiError && status === 409 && result.code === 'duplicate_request');
     // Only explicit Worker responses can end an ambiguous attempt or permit a new request ID.
-    error.canStartNewAttempt = Boolean(hasApiError && RETRYABLE_STATUS.get(result.code) === status);
-    throw error;
+    error.canStartNewAttempt = Boolean(!trial && hasApiError && RETRYABLE_STATUS.get(result.code) === status);
+    throw failure(error, undefined, reply);
   }
 
   return { login, extract, finish };

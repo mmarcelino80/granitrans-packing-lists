@@ -43,6 +43,7 @@ APP_FILES = {
     "pwa-manifest.js": SCRIPT,
     "desktop-materials.mjs": SCRIPT,
     "desktop-destinations.mjs": SCRIPT,
+    "desktop-files.mjs": SCRIPT,
     "article-catalog.mjs": SCRIPT,
     "catalog-ui.mjs": SCRIPT,
     "catalog-match.mjs": SCRIPT,

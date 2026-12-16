@@ -22,7 +22,7 @@ PDF_ASSETS = (
 FILES = (
     "guide-preview.mjs", "guide-preview.css", *("assets/pdfjs/" + name for name in PDF_ASSETS),
     "index.html", "styles.css", "manifest.webmanifest", "manifest-mobile.webmanifest", "pwa-manifest.js",
-    "app.mjs", "packing-list.mjs", "guides.mjs", "review.mjs",
+    "app.mjs", "desktop-files.mjs", "trial-review.mjs", "packing-list.mjs", "guides.mjs", "review.mjs",
     "catalog-match.mjs", "logistics.mjs", "logistics-terms.mjs", "logistics-ui.mjs", "packing-pdf.mjs",
     "desktop-materials.mjs", "desktop-destinations.mjs", "worker/warehouses.mjs",
     "assets/app-icons.svg", "assets/granitrans-logo.png", "assets/granitrans-symbol.png",

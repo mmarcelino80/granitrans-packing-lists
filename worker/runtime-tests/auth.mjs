@@ -1,6 +1,6 @@
 import { accessFixture, quotaBinding, syntheticResponse } from './fixtures.mjs';
 import worker, { createHandler } from '../index.mjs';
-import { extractDocument } from '../extraction.mjs';
+import { extractDocument, TRIAL_TIMEOUT_MS } from '../extraction.mjs';
 
 const control = 'https://runtime-control.example.test/';
 
@@ -42,9 +42,33 @@ async function checkDesktopBase64() {
   equal(bytes.every((byte, i) => byte === decoded.charCodeAt(i)), true, 'lossless encoding');
 }
 
+async function checkTrialSignal() {
+  const file = { id:'test', name:'sample.png', mimeType:'image/png', bytes:Uint8Array.of(1,2,3) };
+  const request = new Request('https://runtime.example.test/');
+  const combine = delay => AbortSignal.any([request.signal, AbortSignal.timeout(delay)]);
+  equal(TRIAL_TIMEOUT_MS, 90_000, 'trial timeout');
+  equal(combine(TRIAL_TIMEOUT_MS).aborted, false, 'runtime accepts a 90-second deadline');
+  // Trigger the runtime's actual timeout locally; never dispatch to a provider.
+  let failure;
+  try {
+    await extractDocument(file, {
+      apiKey:'fixture', desktop:true, trial:true, signal:combine(1),
+      fetcher:async (_, {signal}) => {
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+        throw signal.reason;
+      },
+    });
+  } catch (error) {
+    failure = error;
+  }
+  equal(failure?.code, 'extraction_timeout', 'local Worker timeout');
+  equal(failure?.status, 504, 'timeout status');
+}
+
 export default {
   async test(_controller, env) {
     await checkDesktopBase64();
+    await checkTrialSignal();
     const { key, token } = await accessFixture(env);
     const access = { 'Cf-Access-Jwt-Assertion': token };
     const auth = () => new Request(env.WORKER_ORIGIN + '/auth', { headers: access });

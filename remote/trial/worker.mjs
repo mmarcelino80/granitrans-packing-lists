@@ -6,6 +6,17 @@ export {TrialLimit} from './quota.mjs';
 
 const origin = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/u;
 
+const providerErrors = new Map([
+  ['extraction_timeout', 'A análise excedeu o tempo disponível.'],
+  ['extraction_transport', 'A ligação ao serviço foi interrompida.'],
+  ['extraction_incomplete', 'O serviço devolveu uma leitura incompleta.'],
+  ['invalid_extraction', 'A resposta recebida não passou a validação.'],
+  ['extraction_token_limit', 'A leitura atingiu o limite de saída.'],
+  ['extraction_busy', 'O serviço de leitura está ocupado.'],
+  ['extraction_refused', 'O serviço recusou a leitura automática.'],
+  ['extraction_rejected', 'O serviço devolveu um erro de leitura.'],
+]);
+
 function reject(status, error) {
   return Response.json({error}, {status, headers:{
     'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
@@ -30,13 +41,24 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
     }
     if (extraction && !enabled) return reject(503, 'A leitura do ensaio está desativada.');
     const ticket = {daily:env.USAGE_QUOTA, approved:false};
-    let started;
+    const entered = Date.now();
+    const trialMetrics = {};
+    let phase;
+    let previous;
+    const trialStage = next => {
+      const now = Date.now();
+      if (phase) trialMetrics[phase + 'Ms'] = Math.max(0, now - previous);
+      previous = now;
+      phase = next;
+    };
     // Keep counters local to this invocation, including concurrent requests.
-    const handler = createHandler((...args) => {
-      if (!extraction || !ticket.approved || started !== undefined) throw Error('Sem reserva.');
-      started = Date.now();
-      return provider(...args);
-    }, {accessFetcher});
+    const handler = createHandler(async (...args) => {
+      if (!extraction || !ticket.approved || phase !== 'prepare') throw Error('Sem reserva.');
+      trialStage('upstream');
+      const upstream = await provider(...args);
+      trialMetrics.providerStatus = upstream.status;
+      return upstream;
+    }, {accessFetcher, trialStage});
 
     const response = await handler(request, {...env, USAGE_QUOTA:undefined, [permit]:ticket});
     // Let Access authenticate the operator, but the popup may not signal
@@ -44,14 +66,23 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
     if (url.pathname === '/session-check' && response.ok && !enabled) {
       return reject(503, 'A leitura do ensaio está desativada.');
     }
-    if (!extraction || started === undefined) return response;
-    const trialUpstreamMs = Math.max(0, Date.now() - started);
-    if (!response.ok) {
-      // The upstream request may have been billed. Do not return an error code
-      // which invites the client to retry it under a new request ID.
-      return reject(response.status, 'Leitura não confirmada. A tentativa ficou reservada. Confira a guia manualmente.');
+    if (!extraction || !phase) return response;
+    trialMetrics.phase = phase;
+    trialStage(null);
+    trialMetrics.workerMs = Math.max(0, previous - entered);
+    const body = await response.json();
+    const {status, headers} = response;
+    const timing = {trialMetrics, trialUpstreamMs:trialMetrics.upstreamMs};
+    if (response.ok || trialMetrics.phase !== 'upstream') {
+      return Response.json({...body, ...timing}, {status, headers});
     }
-    return Response.json({...await response.json(), trialUpstreamMs}, {headers:response.headers});
+
+    // The billable request already started. Do not relay any provider body,
+    // identifier or legacy "code" which might permit retry in an older client.
+    const diagnosticCode = providerErrors.has(body.code) ? body.code : 'ambiguous_request';
+    const message = providerErrors.get(diagnosticCode) ?? 'Leitura não confirmada.';
+    const error = message + ' A tentativa ficou reservada. Não é possível confirmar a faturação.';
+    return Response.json({error, diagnosticCode, ...timing}, {status, headers});
   };
 }
 

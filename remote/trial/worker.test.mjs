@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createRequire} from 'node:module';
+import {runInNewContext} from 'node:vm';
+import {createExtractionClient} from '../../extraction-client.mjs';
 import {accessFixture, quotaBinding, syntheticResponse} from '../../worker/runtime-tests/fixtures.mjs';
 import {bundle} from './build.mjs';
 
@@ -60,10 +62,19 @@ async function fixture(initial = [], response) {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const payload = JSON.parse(init.body);
     calls.push(payload);
-    if (response) return response();
-    return syntheticResponse({
+    if (response) return response(init);
+    const sample = await syntheticResponse({
       guideNumber:'Test', loadingWarehouse:'Braga', unloadingWarehouse:'Negrais', index:1,
     }, true);
+    const data = await sample.json();
+    const output = data.output[0].content[0];
+    const doc = JSON.parse(output.text);
+    Object.assign(doc.pages[0], {printedPage:2, printedPageCount:3, lines:[{
+      q:'1', u:'ch', d:'MATERIAL TESTE 20 mm', m:'MATERIAL TESTE', t:'20 mm', f:null,
+      r:null, c:null, w:null, l:null, n:'STOCK', i:[], a:'000TEST',
+    }]});
+    output.text = JSON.stringify(doc);
+    return Response.json(data);
   }, async url => {
     assert.equal(url, 'https://offline.cloudflareaccess.com/cdn-cgi/access/certs');
     return Response.json({keys:[key]});
@@ -80,6 +91,7 @@ async function fixture(initial = [], response) {
     const check = await handle(new Request(worker+'/session-check', {method:'POST', headers}), {...env,...probe});
     if (probe) return check;
     assert.equal(check.status, 200);
+    assert.deepEqual(await check.json(), {authenticated:true, trial:true});
     return (body, extra = {}, config = {}) => handle(new Request(worker+'/extract', {
       method:'POST', body, headers:{
         ...headers,
@@ -89,7 +101,10 @@ async function fixture(initial = [], response) {
       },
     }), {...env,...config});
   };
-  return {login, auth, send:await login(), calls, entries:shared.entries, rows:env.TRIAL_LIMIT.entries};
+  const dispatch = (url, opts = {}) => handle(new Request(url, {...opts, headers:{
+    ...opts.headers, Origin:worker, 'Cf-Access-Jwt-Assertion':token,
+  }}), env);
+  return {login, auth, dispatch, send:await login(), calls, entries:shared.entries, rows:env.TRIAL_LIMIT.entries};
 }
 
 test('published bundle exposes only the independent desktop handler and TrialLimit', async () => {
@@ -136,6 +151,13 @@ test('simultaneous repeated bytes and reused UUID spend one slot across sessions
   assert.deepEqual(results.map(r=>r.status).sort(), [200,409]);
   const success = await results.find(r=>r.ok).json();
   assert(Number.isSafeInteger(success.trialUpstreamMs) && success.trialUpstreamMs >= 0);
+  assert.equal(success.documents[0].pages[0].printedPage,2);
+  assert.equal(success.documents[0].pages[0].printedPageCount,3);
+  assert.equal(success.documents[0].pages[0].lines[0].articleCode,'000TEST');
+  for (const field of ['authMs','readMs','quotaMs','prepareMs','workerMs','upstreamMs']) {
+    assert(Number.isSafeInteger(success.trialMetrics[field]) && success.trialMetrics[field] >= 0);
+  }
+  assert.equal(success.trialMetrics.providerStatus,200);
   assert.equal((await results.find(r=>!r.ok).json()).code,'duplicate_request');
   // Probe UUID replay with different contents using a known newly reserved ID.
   const secondId = crypto.randomUUID();
@@ -183,8 +205,91 @@ test('a provider failure stays reserved and has no automatic or manual repeat ch
   const {send, calls, entries} = await fixture([],()=>new Response(null,{status:503}));
   const failed = await send(png);
   assert.equal(failed.status,502);
-  assert.equal((await failed.json()).code, undefined);
+  const body = await failed.json();
+  assert.equal(body.code, undefined);
+  assert.equal(body.diagnosticCode,'extraction_rejected');
+  assert.equal(body.trialMetrics.providerStatus,503);
+  assert.equal(body.trialMetrics.phase,'upstream');
+  assert.equal(body.trialUpstreamMs,body.trialMetrics.upstreamMs);
+  assert.match(body.error,/reservada/);
   assert.equal((await send(png)).status,409);
   assert.equal(entries.get('daily').total,1);
   assert.equal(calls.length,1);
+});
+
+test('compiled trial, popup and app negotiate 90/105/110 seconds and relay a timeout without another reservation', async t => {
+  const webTimers = [];
+  const timeouts = [];
+  const createTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    timeouts.push(ms);
+    // No real wait. The provider stub observes the same reason as expiry.
+    return ms === 90_000 ? AbortSignal.abort(new DOMException('Expired','TimeoutError')) : createTimeout(ms);
+  });
+  const {dispatch, calls, entries} = await fixture([], init => init.signal.throwIfAborted());
+  const page = Object.assign(new EventTarget(), {
+    crypto, setInterval, clearInterval, clearTimeout,
+    setTimeout(cb, ms) { webTimers.push(ms); return setTimeout(cb, ms); },
+  });
+  const popup = Object.assign(new EventTarget(), {opener:page,closed:false});
+  const deliver = (target,source,origin,data) => queueMicrotask(() =>
+    target.dispatchEvent(Object.assign(new Event('message'),{source,origin,data})));
+  page.postMessage = (data, origin) => {
+    assert.equal(origin,app);
+    deliver(page,popup,worker,data);
+  };
+  popup.postMessage = (data, origin) => {
+    assert.equal(origin,worker);
+    deliver(popup,page,app,data);
+  };
+  let opened;
+  page.open = url => {
+    opened = dispatch(url).then(async response => {
+      const [, script] = (await response.text()).match(/<script nonce="[^"]+">([\s\S]+)<\/script>/u);
+      return runInNewContext(script, {
+        window:popup, document:{getElementById:()=>({})}, AbortSignal, File, performance,
+        fetch:(path,opts) => dispatch(worker+path,opts),
+      });
+    });
+    return popup;
+  };
+  const client = createExtractionClient(worker,page);
+  const login = client.login({desktop:true});
+  await opened;
+  const handle = await login;
+  const request = client.extract(new File([png],'test.png',{type:'image/png'}),handle,crypto.randomUUID());
+  await assert.rejects(request, error => {
+    assert.equal(error.diagnostic.status,504);
+    assert.equal(error.diagnostic.phase,'upstream');
+    assert.equal(error.diagnostic.code,'extraction_timeout');
+    assert.equal(error.diagnostic.attempt,'reserved');
+    assert(Number.isSafeInteger(error.diagnostic.bridgeMs));
+    assert(Number.isSafeInteger(error.diagnostic.upstreamMs));
+    assert(error.alreadyAccepted && !error.canStartNewAttempt);
+    return true;
+  });
+  assert.deepEqual(timeouts.filter(n=>n>20_000),[105_000,90_000]);
+  assert(webTimers.includes(110_000));
+  assert.equal(calls.length,1);
+  assert.equal(entries.get('daily').total,1);
+});
+
+test('incomplete, truncated, malformed, busy and lost responses retain safe codes without details or retry', async () => {
+  for (const [provider,code] of [
+    [()=>Response.json({status:'incomplete',incomplete_details:{reason:'max_output_tokens'}}),'extraction_token_limit'],
+    [()=>Response.json({status:'incomplete'}),'extraction_incomplete'],
+    [()=>new Response('private-test-details'),'invalid_extraction'],
+    [()=>new Response('private-test-details',{status:429}),'extraction_busy'],
+    [()=>{throw Error('private-test-details');},'extraction_transport'],
+  ]) {
+    const {calls,send} = await fixture([],provider);
+    const response = await send(png);
+    const result = await response.json();
+    assert.equal(result.code,undefined);
+    assert.equal(result.diagnosticCode,code);
+    assert.equal(result.trialMetrics.phase,'upstream');
+    assert.doesNotMatch(JSON.stringify(result),/private-test-details|sample\.png|token.*secret/);
+    assert.equal((await send(png)).status,409);
+    assert.equal(calls.length,1);
+  }
 });

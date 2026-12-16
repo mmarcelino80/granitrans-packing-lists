@@ -35,6 +35,10 @@ for (const [id, language, , alias] of sites) {
   }
 }
 
+// Internal guides use the physical locality. Keep Coimbra as the only
+// label and leave the historical French mobile route and prompt untouched.
+names.set('mealhada', names.get('coimbra'));
+
 // Match the complete field only. Never infer a warehouse from a substring.
 export const warehouseInfo = (value) => names.get(fold(value));
 export const warehouse = (value) => warehouseInfo(value)?.id;

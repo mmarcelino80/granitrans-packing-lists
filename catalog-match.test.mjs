@@ -199,3 +199,37 @@ test('the mobile path never reads the local desktop catalogue', () => {
   const options = { mobile: true, route: ['Paris'] };
   assert.deepEqual(organizeGuides([doc], { ...options, catalog: { get: assert.fail } }), organizeGuides([doc], options));
 });
+
+test('reverse lookup keeps opaque codes optional and confirms one exact article without changing the source', () => {
+  const unknown = article({ articleCode: null, description: official, commercialName: 'MARCA SOL FICTÍCIO',
+    notes: 'ENCOMENDA; ESCOVAR', client: 'DEMO' });
+  const doc = guide([unknown, unknown]);
+  const entries = indexCatalogNames(new Map([['000X', official], ['00Y', 'Caixa ' + official]]));
+  const result = organizeGuides([doc], { catalog: entries }).results[0];
+  assert.deepEqual(result.rows[0].codeSuggestions, ['000X']);
+  assert.equal(result.rows[0].articleCode, null);
+  assert.match(result.text, /cliente DEMO; ENCOMENDA; ESCOVAR/);
+  const overrides = new Map([[doc.id, { articleCodes: { '1:1': '000X', '1:2': '00Y' } }]]);
+  const next = organizeGuides([doc], { catalog: entries, overrides }).results[0];
+  assert.equal(next.rows[0].articleCode, '000X');
+  assert.equal(next.rows[1].articleCode, null);
+  assert.equal(next.text, result.text);
+  assert.equal(unknown.articleCode, null);
+  const changed = organizeGuides([doc], { catalog: new Map([['000X', 'OUTRO']]), overrides }).results[0];
+  assert.equal(changed.rows[0].articleCode, null);
+  assert.equal(changed.text, result.text);
+});
+
+test('same-name suggestions never choose automatically or overrule a conflicting attribute', () => {
+  const entries = indexCatalogNames(new Map([[code, 'Chapa ' + official], ['000Y', 'CH ' + official], ['000Z', official + ' 023']]));
+  const unknown = article({ articleCode: null, description: official, commercialName: 'MARCA' });
+  const candidate = organize([unknown], entries).rows[0];
+  assert.deepEqual(candidate.codeSuggestions, [code, '000Y']);
+  assert.equal(candidate.articleCode, null);
+  for (const change of [{ thickness: '13mm' }, { finish: 'MATA' }, { reference: '025' },
+    { description: reading }, { commercialName: 'OUTRA MARCA' }, { unit: 'palete' }]) {
+    const row = organize([{ ...unknown, ...change }], entries).rows[0];
+    assert.equal(row.codeSuggestions, undefined);
+    assert.equal(row.articleCode, null);
+  }
+});

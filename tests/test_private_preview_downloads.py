@@ -174,7 +174,7 @@ class PreviewDownloadTests(unittest.TestCase):
             page.locator("#analyze-guides").click()
             expect(page.locator("#analysis-time")).to_be_visible()
             expect(page.locator("#analysis-time")).to_have_text(re.compile(r"^\d+,\d s$"))
-            expect(page.locator("#analysis-status")).to_contain_text("1 guia analisada")
+            expect(page.locator("#analysis-status")).to_contain_text("1 fotografia analisada · 1 guia oficial identificada")
             expect(page.locator(".logistics-global-notices li, .logistics-document-notices")).to_have_count(0)
             card = page.locator(".logistics-document")
             expect(card).to_have_count(1)

@@ -5,6 +5,8 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
   const statusNode = document.getElementById('status');
   const headers = { Authorization: 'Bearer ' + token };
   const processing = new Set();
+  let trial = false;
+  let sessionStatus = 0;
 
   function notify(data) {
     if (nonce && opener) opener.postMessage({ ...data, nonce }, target);
@@ -17,7 +19,9 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
         referrerPolicy: 'origin',
         signal: AbortSignal.timeout(10_000),
       });
+      sessionStatus = response.status;
       const result = await response.json();
+      trial = response.ok && result.authenticated === true && result.trial === true;
       return response.ok && result.authenticated === true;
     } catch {
       return false;
@@ -26,7 +30,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
 
   if (!await verifySession()) {
     statusNode.textContent = 'Não foi possível confirmar a sessão Cloudflare Access.';
-    notify({ type: 'granitrans:auth-error', status: 401 });
+    notify({ type: 'granitrans:auth-error', status: sessionStatus });
     return;
   }
 
@@ -60,7 +64,12 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
       || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(requestId)
       || !(file instanceof File)) return;
 
-    const result = (status, body) => notify({ type: 'granitrans:result', requestId, status, result: body });
+    const timed = trial && event.data.desktop === true;
+    const started = timed ? performance.now() : 0;
+    const result = (status, body) => notify({
+      type: 'granitrans:result', requestId, status, result: body,
+      ...(timed ? { bridgeMs: Math.round(performance.now() - started) } : {}),
+    });
     if (Date.now() >= expiresAt) {
       result(401, { error: 'A sessão expirou. Volte a autenticar-se.' });
       return;
@@ -76,6 +85,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
     const type = /\.jpe?g$/iu.test(file.name) ? 'image/jpeg' : /\.png$/iu.test(file.name) ? 'image/png'
       : /\.pdf$/iu.test(file.name) ? 'application/pdf' : 'application/octet-stream';
     processing.add(key);
+    const signal = AbortSignal.timeout(timed ? 105_000 : 54_000);
     try {
       const response = await fetch('/extract', {
         method: 'POST',
@@ -91,14 +101,19 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
         cache: 'no-store',
         redirect: 'error',
         referrerPolicy: 'origin',
-        signal: AbortSignal.timeout(54_000),
+        signal,
       });
-      result(response.status, await response.json().catch(() => null));
-    } catch {
-      result(0, null);
+      const body = await response.json().catch(error => {
+        if (timed && (signal.aborted || error?.name === 'TimeoutError')) throw error;
+        return null;
+      });
+      result(response.status, body);
+    } catch (error) {
+      const timedOut = signal.aborted || error?.name === 'TimeoutError';
+      result(0, timed ? { diagnosticCode: timedOut ? 'bridge_timeout' : 'bridge_transport' } : null);
     } finally {
       processing.delete(key);
     }
   });
-  notify({ type: 'granitrans:session', expiresAt });
+  notify({ type: 'granitrans:session', expiresAt, ...(trial ? { trial: true } : {}) });
 }`;

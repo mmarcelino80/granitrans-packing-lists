@@ -1,4 +1,4 @@
-import { ExtractionError, UPSTREAM_TIMEOUT_MS, extractDocument, readDocument } from './extraction.mjs';
+import { ExtractionError, TRIAL_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, extractDocument, readDocument } from './extraction.mjs';
 import { SecurityError, accessLogin, authenticate, authenticateAccess, reserveQuota } from './security.mjs';
 
 export { QuotaCounter } from './security.mjs';
@@ -73,7 +73,9 @@ function fileName(request) {
   return name;
 }
 
-export function createHandler(fetcher = fetch, { accessFetcher = fetch } = {}) {
+// Only the isolated trial entry point supplies this observer. No request header,
+// document field or user preference can select the trial extraction contract.
+export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialStage } = {}) {
   const accessDependencies = { fetchImpl: accessFetcher };
   return async function handle(request, env) {
     const url = new URL(request.url);
@@ -100,13 +102,15 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch } = {}) {
         if (suppliedOrigin !== workerOrigin) return reply({ error: 'Origem não autorizada.' }, 403, null);
         if (request.method !== 'POST') return reply({ error: 'Método não permitido.' }, 405, null, { Allow: 'POST' });
         await authenticateSession(request, env, accessDependencies);
-        return reply({ authenticated: true }, 200, null);
+        return reply({ authenticated: true, ...(trialStage ? { trial: true } : {}) }, 200, null);
       }
       if (pathname !== '/extract') return reply({ error: 'Operação desconhecida.' }, 404, origin);
       if (request.method === 'OPTIONS') return preflight(request, origin);
       if (!origin && suppliedOrigin !== workerOrigin) return reply({ error: 'Origem não autorizada.' }, 403, null);
       if (request.method !== 'POST') return reply({ error: 'Método não permitido.' }, 405, origin, { Allow: 'POST, OPTIONS' });
+      trialStage?.('auth');
       const email = await authenticateSession(request, env, accessDependencies);
+      trialStage?.('read');
       if (env.EXTRACTION_ENABLED !== 'true') {
         return reply({ error: 'A extração ainda não está disponível.' }, 503, origin);
       }
@@ -119,11 +123,17 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch } = {}) {
       const file = await readDocument(request);
       const digest = await crypto.subtle.digest('SHA-256', file.bytes);
       const id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      if (trialStage && request.signal.aborted) {
+        return reply({ error: 'A transferência foi interrompida.', code: 'extraction_transport' }, 400, origin);
+      }
       // Reject repeated attempts and reserve quota together before calling OpenAI.
+      trialStage?.('quota');
       await reserveQuota(env, email, { documentId: id, requestId });
-      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]);
+      trialStage?.('prepare');
       const desktop = suppliedOrigin === workerOrigin && request.headers.get('X-Guide-Layout') === 'desktop';
-      const document = await extractDocument({ ...file, id, name }, { apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop });
+      const trial = desktop && Boolean(trialStage);
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(trial ? TRIAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS)]);
+      const document = await extractDocument({ ...file, id, name }, { apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop, trial });
       return reply({ documents: [document] }, 200, origin);
     } catch (error) {
       if (error instanceof SecurityError || error instanceof ExtractionError) {

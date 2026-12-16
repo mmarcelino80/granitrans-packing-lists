@@ -428,6 +428,41 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   overflow-wrap: anywhere;
 }
 
+.file-meta { flex: 1; min-width: 0; }
+.file-meta .file-state, .file-failure, .file-diagnostic {
+  display: block;
+  font-size: .82rem;
+  line-height: 1.45;
+  color: #53606a;
+}
+.file-state[data-phase="failed"] { color: var(--accent); font-weight: 650; }
+.file-state[data-phase="done"] { color: #246441; }
+.file-state[data-phase="pending"] { color: #805100; }
+.file-meta button.manual-entry, .file-meta button.retry-entry {
+  background: none;
+  color: var(--accent);
+  font-size: .84rem;
+  padding: 3px 8px 3px 0;
+  min-height: 29px;
+  text-align: left;
+  border: none;
+}
+.file-diagnostic summary { cursor: pointer; }
+.manual-sheet {
+  background: white;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  width: min(94vw, 600px);
+  padding: 22px;
+  color: inherit;
+}
+.manual-sheet::backdrop { background: rgb(26 33 40 / 40%); }
+.manual-sheet form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.manual-sheet :is(h3, p, label:has(textarea)) { grid-column: 1 / -1; margin: 0; }
+.manual-sheet :is(input, select, textarea) { width: 100%; margin-top: 5px; font-size: 15px; }
+.manual-sheet textarea { min-height: 135px; }
+.manual-sheet label { font-size: .9rem; min-width: 0; }
+
 .file-name {
   flex: 1;
   min-width: 0;
@@ -1344,3 +1379,33 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .remote-panel.linked button { grid-column: 2; grid-row: 1 / 3; }
 .remote-panel.linked progress { grid-column: 1 / -1; }
 .remote-panel small:empty { display: none; }
+
+.logistics-decisions {
+  display: grid;
+  gap: 6px;
+  padding-block: 8px;
+  border-block: 1px solid var(--line);
+  font-size: .9rem;
+}
+.logistics-decisions label {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: center;
+  gap: 6px 12px;
+  overflow-wrap: anywhere;
+}
+.logistics-decisions select, .guide-numbers select {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.guide-numbers .sheet-toggle, .guide-numbers .sheet-editor button {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: .86rem;
+  margin: 8px 8px 0 0;
+}
+.guide-numbers .sheet-editor {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 4px;
+}

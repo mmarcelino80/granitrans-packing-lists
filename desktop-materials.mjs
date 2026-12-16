@@ -11,6 +11,8 @@ const unitOf = (unit) => canonicalLogisticsUnit(clean(unit)
   .replace(/^par(?:es)?(?: de cavaletes?)?$/iu, 'par').replace(/^pal$/iu, 'Palete')
   .replace(/^pecas?$/iu, 'peça').replace(/^chs$/iu, 'ch').replace(/^m\s*\^?[²2]$/iu, 'm²'));
 const amount = (quantity) => materialTotals([{ unit: 'un', quantity }])[0]?.quantity;
+// Article names sometimes put the material between the unit and its role.
+const namedBacking = /^(?:de\s+)?[\p{L}\d-]+\s+de\s+encostos?\b/iu;
 const slabCount = /(?<![\p{L}\d.,])(\d+(?:[,.]\d+)?)\s*ch(?:s|apas?)?\b\.?/giu;
 const unitPrefix = /^(?:(\d+(?:[.,]\d+)?)\s*)?(ch(?:s|apas?)?|pal(?:etes?)?|par(?:es)?(?=\s+de\s+cavaletes?)|cavaletes?|caixas?|pe[çc]as?|ladrilhos?|placas?|un(?:idades?|d)?|ud|metros? (?:quadrados?|cúbicos?|linear(?:es)?)|m[23²³l]?|kg|quilogramas?)(?=\.?\s|$|:)\.?\s*:?\s*/iu;
 const area = /(?:(?<!\p{L})(?:área|quant(?:idade)?|qtd)\.?\s*[:=]?\s*)?(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(?:m\s*\^?[²2]|metros? quadrados?)(?![\p{L}\d])/giu;
@@ -61,7 +63,8 @@ function physicalRow(row) {
     unit = named;
     issues = issues.filter(({ field }) => field !== 'unit');
     const stated = amount(prefix[1]);
-    const backing = /^(?:de\s+)?encostos?\b/iu.test(description.slice(prefix[0].length));
+    const body = description.slice(prefix[0].length);
+    const backing = /^(?:de\s+)?encostos?\b/iu.test(body) || namedBacking.test(body);
     if (declared === 'm²' && named === 'Chapa') quantity = stated ?? '?';
     else if (stated && stated !== quantity) {
       // An administrative line can represent several pieces of equipment.
@@ -179,7 +182,7 @@ function annotations(row, description, notes) {
     if (client && !finals.has(key(client))) labels.push('cliente ' + client);
     for (const name of finals.values()) labels.push('CLIENTE FINAL ' + name);
   }
-  const backing = row.unit === 'Chapa' && (observations.has('encosto') || /(?:^|\bchapas?\s+)(?:de\s+)?encostos?\b/iu.test(description));
+  const backing = row.unit === 'Chapa' && (observations.has('encosto') || namedBacking.test(description) || /(?:^|\bchapas?\s+)(?:de\s+)?encostos?\b/iu.test(description));
   if (backing) observations.delete('encosto');
   if (backing && /^(?:de\s+)?encostos?$/iu.test(description)) description = 'de encosto';
   if (!classification.size && !labels.length && !relevant.length && !backing && row.unit && !equipment.has(row.unit)
@@ -267,7 +270,7 @@ function formatLine(row, language) {
     : unit === 'par' ? ({ pt: ['par', 'pares'], es: ['par', 'pares'], 'pt-fr': ['paire', 'paires'] })[language][quantity === '1' ? 0 : 1]
     : translateLogisticsUnit(sourceUnit, quantity, language) || '[Unidade por confirmar]';
   const backingLabel = ({ pt: 'de encosto', es: 'de copete', 'pt-fr': 'de crédence' })[language];
-  const designation = backing
+  const designation = backing && !namedBacking.test(description)
     ? [backingLabel, translate(description.replace(/^(?:de\s+)?encostos?\b\s*/iu, ''))].filter(Boolean).join(' ')
     : translate(description);
   const clients = labels.map((label) => language === 'pt-fr'
@@ -275,7 +278,12 @@ function formatLine(row, language) {
   const details = [...clients, ...row.details.map((note) => language !== 'pt' && Object.hasOwn(interventions, note)
     ? interventions[note][language === 'es' ? 0 : 1] : translate(note))].join('; ');
   const label = language === 'pt' && unit ? displayedUnit.toLowerCase() : displayedUnit;
-  const article = row.unitOnly ? '' : ' ' + (designation || '[Descrição por confirmar]');
+  // Only accent the generic Portuguese material prefix for display. Keep ERP
+  // spellings intact in the source, catalogue lookup, references and names.
+  const display = language === 'pt' && !row.commercialName
+    ? designation.replace(/^marmore(?=\s)/iu, word => word[0] + (word[1] === 'A' ? 'Á' : 'á') + word.slice(2))
+    : designation;
+  const article = row.unitOnly ? '' : ' ' + (display || '[Descrição por confirmar]');
   return quantity + ' ' + label + article + (details ? ' (' + details + ')' : '');
 }
 
@@ -298,6 +306,18 @@ export function desktopMaterials(rows, language = 'pt') {
     const quantity = amounts.length > 1 ? materialTotals(amounts)[0].quantity : row.quantity;
     return { ...row, quantity, sources, line: formatLine({ ...row, quantity }, language) };
   });
+}
+
+// Individual supplemental areas may have more decimal places than their
+// printed sum. Compare at the precision the sheet actually displays. Never
+// apply rounding to physical counts or to goods sold by area.
+function matchesPrintedArea(calculated, printed) {
+  const decimals = clean(printed).match(/[,.](\d{2,})$/u)?.[1];
+  const [whole, fraction = ''] = calculated.split(',');
+  if (!decimals || fraction.length <= decimals.length) return false;
+  const scaled = BigInt(whole + fraction.slice(0, decimals.length));
+  const rounded = scaled + (fraction[decimals.length] >= '5' ? 1n : 0n);
+  return rounded === BigInt(clean(printed).replace(/[,.]/u, ''));
 }
 
 export function desktopTotalsWarnings(guide) {
@@ -328,6 +348,8 @@ export function desktopTotalsWarnings(guide) {
       } else {
         const calculated = materialTotals(matching)[0]?.quantity ?? '0';
         if (calculated !== expected) {
+          if (unit === 'm²' && scope.length && scope.every((row) => row.unit === 'Chapa' && row.area)
+            && matchesPrintedArea(calculated, total.quantity)) continue;
           const label = unit === 'Chapa' ? 'ch' : translateLogisticsUnit(unit, expected, 'pt');
           warnings.push(prefix + 'Um total impresso diverge das quantidades lidas. '
             + expected + ' ' + label + ' na guia, ' + calculated + ' na leitura.');

@@ -300,3 +300,70 @@ test('a later success does not mask an unconfirmed parallel request', async () =
   client.finish(handle);
   assert.equal(popup.closed, false);
 });
+
+async function trialConnection() {
+  const win = fakeWindow();
+  const client = createExtractionClient(origin, win.page);
+  const login = client.login({ desktop:true });
+  const [popup] = win.popups;
+  win.confirm(popup, {trial:true});
+  const handle = await login;
+  const diagnostics = [];
+  const send = id => client.extract(guide, handle, id, undefined, info => diagnostics.push(info));
+  return { win, client, popup, handle, diagnostics, send };
+}
+
+test('trial receives partial out-of-order results with per-file metrics, never unlocks a reserved retry', async () => {
+  const { win, popup, diagnostics, send } = await trialConnection();
+  const batch = Promise.allSettled(['1','2','3'].map(send));
+  assert.equal([...win.timers.values()].filter(t=>t.duration===110_000).length,3);
+  const trialMetrics = {phase:'upstream', workerMs:2800, authMs:44, quotaMs:61, readMs:240,
+    prepareMs:10, providerStatus:200, privateDetail:'never log this'};
+  for (const id of ['3','2','1']) {
+    const reply = id === '2' ? {diagnosticCode:'extraction_timeout',error:'Tempo excedido.'}
+      : {documents:[{...document,name:id+'.jpg'}]};
+    win.fromPopup(popup, {type:'granitrans:result',requestId:id,status:id==='2'?504:200,
+      result:{...reply, trialMetrics, trialUpstreamMs:2400}, bridgeMs:2912});
+  }
+  const replies = await batch;
+  assert.deepEqual(replies.map(r=>r.status),['fulfilled','rejected','fulfilled']);
+  assert.equal(replies[1].reason.alreadyAccepted,true);
+  assert.equal(replies[1].reason.canStartNewAttempt,false);
+  assert.deepEqual(replies[1].reason.diagnostic,diagnostics[1]);
+  assert.equal(diagnostics[1].attempt,'reserved');
+  assert.equal(diagnostics[1].status,504);
+  assert.equal(diagnostics[1].phase,'upstream');
+  assert.equal(diagnostics[1].code,'extraction_timeout');
+  assert.equal(diagnostics[1].authMs,44);
+  assert.equal(diagnostics[1].upstreamMs,2400);
+  assert.equal(diagnostics[1].bridgeMs,2912);
+  assert.equal(diagnostics[2].attempt,'completed');
+  assert.doesNotMatch(JSON.stringify(diagnostics),/privateDetail|log this|\.jpg|Tempo excedido|nonce|token/);
+  assert.equal(popup.messages.filter(m=>m.data.type==='granitrans:extract').length,3);
+  assert.equal(win.timers.size,0);
+});
+
+test('trial distinguishes ambiguous transport, timeout, invalid data, quota, input and auth failures',async () => {
+  for (const [status,result,code,attemptState] of [
+    [0,null,'bridge_transport','unknown'],
+    [0,{diagnosticCode:'bridge_timeout'},'bridge_timeout','unknown'],
+    [200,{code:'unexpected-private-text'},'invalid_extraction','unknown'],
+    [401,{},'authentication','not_sent'],
+    [429,{error:'Quota'},'quota_exhausted','blocked'],
+    [429,{error:'Limite',code:'trial_limit'},'trial_limit','blocked'],
+    [422,{error:'Imagem',code:'invalid_image',trialMetrics:{phase:'read'}},'invalid_image','not_sent'],
+    [409,{error:'Reserva',code:'duplicate_request'},'duplicate_request','reserved'],
+    [502,{error:'Falha',code:'invalid_extraction',trialMetrics:{phase:'upstream'}},'invalid_extraction','reserved'],
+    [null,null,'client_timeout','unknown'],
+  ]) {
+    const {win,popup,send,diagnostics} = await trialConnection();
+    const pending = send(attempt);
+    if (status===null) win.fireTimer(110_000);
+    else win.result(popup,status,result);
+    await assert.rejects(pending,error=>!error.canStartNewAttempt && error.diagnostic === diagnostics[0]);
+    assert.equal(diagnostics[0].code,code);
+    assert.equal(diagnostics[0].attempt,attemptState);
+    assert.equal(win.timers.size,0);
+    assert.doesNotMatch(JSON.stringify(diagnostics),/private-text/);
+  }
+});

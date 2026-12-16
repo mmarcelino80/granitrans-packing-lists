@@ -7,13 +7,28 @@ Este serviço de ensaio usa uma origem HTTPS exclusiva e uma aplicação Cloudfl
 Na raiz da cópia da PR, com as dependências fixadas em `worker/package-lock.json` já instaladas, executar em PowerShell
 
 ```powershell
-node --test remote/trial/worker.test.mjs
+node --test remote/trial/worker.test.mjs extraction-client.test.mjs worker/extraction.test.mjs worker/parallel.test.mjs
+npm --prefix worker run test:runtime
 node remote/trial/build.mjs
 ```
 
 O único módulo de publicação é `remote/trial/.generated/worker.mjs`, compilado localmente. Não incluir este diretório no site estático. O compilador dirige apenas a importação da segurança em `worker/index.mjs` para o adaptador de quotas do ensaio. A autenticação, o cálculo da impressão digital dos bytes, a validação e a leitura são os do projeto. Executar a entrada sem o adaptador impossibilita a reserva e a chamada ao fornecedor. Os testes usam chaves sintéticas e respostas locais.
 
 ## Configuração isolada
+
+### Conferência de uma cópia privada
+
+Na página temporária de ensaio completo, o fragmento `#conferencia` seleciona um modo exclusivamente local. Abrir numa janela nova e escolher em conjunto os JPEG originais, `respostas.json` e, quando existir, `proposta.json`. A página verifica os tamanhos, o SHA-256 de cada JPEG, a correspondência com cada tentativa e a estrutura das respostas. Não seleciona pastas nem importa aprovações. As fotografias e o catálogo ficam no computador. Não colocar esses ficheiros no projeto, na pasta publicada ou nos registos de diagnóstico.
+
+A conferência mostra os tempos históricos, sem nova autenticação de leitura nem envio para análise. Uma proposta só entra na lista por confirmação manual explícita. As folhas sem resposta impedem a aprovação até serem conferidas ou excluídas de forma consciente. A origem da cópia deve ser conhecida. A verificação local deteta associações incorretas e ficheiros danificados, mas não autentica quem criou o JSON.
+
+### Recuperação futura em estudo
+
+O importador temporário não cria cópias automáticas. A proposta para utilização regular é guardar por ação explícita um ficheiro local versionado e cifrado. Usar AES-GCM com chave derivada de uma frase-passe pelo Web Crypto, sal e nonce novos em cada gravação e parâmetros versionados. Nunca gravar a chave nem a frase-passe. Um manifesto autenticado associa os anexos às respostas, ordem, diagnósticos permitidos, correções, rascunhos e estado das folhas. Excluir catálogo, chaves, sessões e cookies. Mostrar o tamanho total antes de guardar e verificar a nova cópia antes de substituir a anterior.
+
+Abrir o ficheiro por escolha explícita numa origem dedicada ou numa aplicação local de confiança. Evitar dados de documentos em IndexedDB, localStorage e caches de uma origem partilhada por vários projetos do GitHub Pages. Uma vez decifrado, o conteúdo fica acessível ao código da página. Recusar cópias adulteradas, formatos incompatíveis, tamanhos excessivos e anexos sem correspondência. Reaplicar as regras do catálogo e verificar o texto, os totais e as aprovações. Uma aprovação guardada é apenas histórico. Exigir nova aprovação antes da exportação. Conservar qualquer reserva desconhecida sem reenvio automático. A perda da frase-passe impede a recuperação e os ficheiros continuam sujeitos à política de retenção do utilizador. Implementação dependente de aprovação.
+
+### Serviços do ensaio
 
 - Manter o endereço do Worker protegido pelo Access em todos os caminhos, sem pré-visualizações alternativas. Confirmar a mesma audiência dedicada em `/auth`, `/session-check` e `/extract`. Desativar a observabilidade. Validar que o utilizador do ensaio é o único autorizado no Access e no parâmetro privado `ALLOWED_EMAILS`.
 - Definir `APP_ORIGIN` para a página de ensaio e `WORKER_ORIGIN` para este serviço de leitura. As duas origens são HTTPS diferentes em `workers.dev`, sem caminho nem barra final. A página abre a janela de autenticação quando o utilizador pede a análise. A janela transmite o ficheiro na sua própria origem depois de validar a sessão. O Worker só aceita a leitura em modo desktop.
@@ -25,6 +40,31 @@ O único módulo de publicação é `remote/trial/.generated/worker.mjs`, compil
 
 O contador do ensaio reserva atomicamente uma vaga por conteúdo e por identificador de tentativa. Guarda no máximo três pares de impressões digitais, sem ficheiros, nomes ou emails. Um reenvio dos mesmos bytes com outro nome ou uma tentativa com o mesmo identificador não volta a consumir a quota diária. Duas fotografias diferentes da mesma folha podem ter bytes diferentes e contar como duas guias.
 
-A reserva do ensaio precede a reserva diária. Os contadores são distintos e não partilham uma transação. Por precaução, uma recusa da quota diária ou falha posterior pode ocupar uma das três vagas. Uma resposta em falta não autoriza repetição automática. A duração numérica `trialUpstreamMs` acompanha apenas os resultados válidos e mede o intervalo entre o início do pedido ao fornecedor e a obtenção do resultado validado no Worker.
+A reserva do ensaio precede a reserva diária. Os contadores são distintos e não partilham uma transação. Por precaução, uma recusa da quota diária ou falha posterior pode ocupar uma das três vagas. Uma resposta em falta não autoriza repetição automática. Uma tentativa já reservada, incluindo uma leitura interrompida com faturação desconhecida, deve ser conferida manualmente. A mudança de versão mantém o nome do Worker, o namespace, a migração existente, os segredos e ambos os contadores.
 
 Para desativar, fechar a rota de leitura do ensaio e retirar apenas o Worker, os seus segredos exclusivos, a sua aplicação Access e o respetivo namespace de ensaio. Preservar o contador diário externo e quaisquer políticas partilhadas. Não recriar o contador do ensaio para repetir pedidos já reservados.
+
+## Tempos e diagnóstico do ensaio
+
+O Worker de ensaio assinala a modalidade na verificação de sessão autenticada. O prazo inicial é de 90 segundos desde a preparação do pedido após as reservas, 105 segundos na janela de autenticação para transmitir a guia e ler a resposta, e 110 segundos na aplicação para receber o resultado da janela. A autenticação inicial tem um temporizador próprio. Mantém-se a validade máxima da sessão de 15 minutos, limitada pela expiração do Access. O cancelamento da ligação continua a interromper o pedido ao fornecedor. Estes prazos protegem contra interrupções prematuras. A velocidade real requer medição independente.
+
+Os diagnósticos temporários de cada tentativa incluem apenas códigos conhecidos, estados HTTP, fase, estado da tentativa e durações. Um tempo indisponível fica vazio. Quando existe resposta do Worker, os tempos permitem investigar o intervalo exterior à leitura.
+
+| Medição | Intervalo aproximado |
+|---|---|
+| `durationMs` | Pedido individual na aplicação, incluindo a comunicação com a janela |
+| `bridgeMs` | Transmissão e receção da resposta na janela |
+| `workerMs` | Tempo de execução do pedido no Worker |
+| `authMs`, `readMs` | Verificação da identidade e leitura, validação e impressão digital do ficheiro |
+| `quotaMs`, `prepareMs` | Reservas e preparação do pedido |
+| `trialUpstreamMs` ou `upstreamMs` | Pedido ao fornecedor até à validação do resultado ou à falha no Worker |
+
+As diferenças entre as durações incluem transporte, espera, serialização e variação dos relógios. Uma fase muito curta pode medir zero. A aplicação não deve concluir que houve timeout só pela duração. Um diagnóstico `extraction_timeout` distingue o prazo do Worker do prazo da janela (`bridge_timeout`) ou da aplicação (`client_timeout`). Uma interrupção sem resposta deixa a faturação por confirmar.
+
+## Esquema compacto e ensaios futuros
+
+O ensaio desktop usa chaves curtas por linha e partilha as definições dos avisos e totais. O Worker valida a estrutura e repõe os nomes completos dos campos antes de interpretar dúvidas, códigos e números de guia. O índice do ficheiro e a numeração impressa das folhas são independentes. O pedido exclui áreas suplementares por linha quando a quantidade física já existe, mantendo mercadorias movimentadas em m² e totais impressos.
+
+O teste sintético mede os bytes UTF-8 do esquema e das instruções antes e depois. Só chamadas reais autorizadas poderão quantificar tokens, precisão e latência. O modelo `gpt-6-luna`, esforço `medium`, detalhe original, limite de 12 000 tokens e `store: false` mantêm-se. O prefixo das instruções e o esquema são estáveis para permitir eventual reaproveitamento pelo fornecedor, sem configurar retenção adicional.
+
+Num ensaio futuro autorizado, comparar primeiro a leitura compacta com a referência conferida e depois alterar um único fator por vez. Avaliar o esforço `low` separadamente de uma cópia redimensionada, conservando o original. Comparar números e folhas, códigos com zeros, quantidades e unidades, discrepâncias nas origens e destinos, referências, clientes, tratamentos, avisos e reconciliação. Rejeitar uma alternativa mais rápida que perca informação. Usar apenas os tempos individuais e do lote para comparar desempenho, sem somar pedidos paralelos nem repetir uma reserva anterior.

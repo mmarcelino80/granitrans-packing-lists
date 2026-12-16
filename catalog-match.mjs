@@ -14,15 +14,18 @@ const reserved = [
   /^(?:stock|encomenda|cliente|encosto|formato|acabamento|ref|referencia|codigo)$/u,
 ];
 
-// Build once on opening or replacing an installed snapshot. This is a veto
-// only: a second valid name may indicate an OCR error in the key itself.
+// The local reverse index doubles as the veto for apparent OCR typos.
+// Keep all keys for an exact name, including leading zeroes. Never pick
+// the first of several candidates and never expose catalogue names in logs.
 const knownNames = new WeakMap();
 export function indexCatalogNames(articles) {
   if (!articles) return articles;
-  const names = new Set();
-  for (const value of articles.values()) {
-    const name = desktopArticleDescription(value);
-    if (name) names.add(fold(name));
+  const names = new Map();
+  for (const [code, value] of articles) {
+    const name = fold(desktopArticleDescription(value));
+    if (!name) continue;
+    if (!names.has(name)) names.set(name, []);
+    names.get(name).push(code);
   }
   knownNames.set(articles, names);
   return articles;
@@ -65,6 +68,30 @@ function alignedName(name, reading, description) {
 function conflict(row) {
   const detail = 'Divergência entre a guia e o catálogo de artigos. Confira a designação e os atributos antes de aprovar.';
   return { ...row, catalogMatch: 'conflict', issues: [...row.issues, { field: 'catalog', reason: 'conflicting', detail }] };
+}
+
+// A missing article key is optional. Offer only exact designation matches
+// which also pass all normal unit, finish, reference, brand and thickness
+// guards. Selection is explicit and rechecked against the current snapshot.
+export function suggestCatalogArticle(source, catalog, selected) {
+  if (!(catalog instanceof Map) || source.articleCode?.trim()) return source;
+  if (!knownNames.has(catalog)) indexCatalogNames(catalog);
+  const row = normalizeDesktopMaterial(source);
+  if (!row.unit || !row.description || row.issues.some(({ field }) => disputed.has(field))) return source;
+  const keys = knownNames.get(catalog).get(fold(row.description));
+  if (!keys?.length) return source;
+  const issues = source.issues.filter(({ field }) => field !== 'articleCode');
+  const codeSuggestions = [];
+  let confirmed;
+  for (const articleCode of keys) {
+    if (!articleCode.trim() || /[?\uFFFD\p{Cc}\p{Zl}\p{Zp}]/u.test(articleCode)) continue;
+    const candidate = matchCatalogArticle({ ...source, issues, articleCode }, catalog);
+    if (candidate.catalogMatch !== 'matched') continue;
+    codeSuggestions.push(articleCode);
+    if (selected === articleCode) confirmed = candidate;
+  }
+  if (!codeSuggestions.length) return source;
+  return { ...(confirmed ?? source), codeSuggestions };
 }
 
 // Look up one exact key before final normalization. A miss takes the original

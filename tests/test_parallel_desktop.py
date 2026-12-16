@@ -124,10 +124,11 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         status = await page.locator("#analysis-status").inner_text()
         self.assertNotIn("Tempo total", status)
         if successes:
-            average = re.search(r"Média de (\d+,\d) s/guia", status)
+            average = re.search(r"Média por pedido concluído de (\d+,\d) s", status)
             self.assertIsNotNone(average, status)
+            self.assertEqual(len(metrics["completedRequestMs"]), successes)
             self.assertAlmostEqual(float(average.group(1).replace(",", ".")),
-                                   metrics["duration"] / (1000 * successes), delta=0.051)
+                                   sum(metrics["completedRequestMs"]) / (1000 * successes), delta=0.051)
         else:
             self.assertNotIn("Média", status)
         return metrics
@@ -281,15 +282,15 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         page = await self.open_app()
         self.drop_result = True
         await self.analyze_file(page, self.files[0])
-        await expect(page.locator("#analysis-status")).to_contain_text("mesma tentativa")
+        await expect(page.locator("#file-list .file-state")).to_have_text("Falhou")
         await self.reset_list(page)
         await self.analyze_file(page, self.files[0])
-        await expect(page.locator("#analysis-status")).to_contain_text("pedido já foi aceite")
+        await expect(page.locator(".retry-entry")).to_have_count(0)
         await self.reset_list(page)
         await self.analyze_file(page, self.files[0])
-        await expect(page.locator("#analysis-status")).to_contain_text("pedido já foi aceite")
+        await expect(page.locator(".retry-entry")).to_have_count(0)
         stats = json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])
-        self.assertEqual([u["status"] for u in stats["uploads"]], [200, 409])
+        self.assertEqual([u["status"] for u in stats["uploads"]], [200])
         self.assertEqual(len({u["requestId"] for u in stats["uploads"]}), 1)
         self.assertEqual(len(stats["openAI"]), 1)
         self.assertEqual(stats["quota"], 1)
@@ -321,7 +322,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["quota"], 2)
         self.assertEqual(self.unexpected, [])
 
-    async def test_popup_parallel_order_deduplication_progress_and_retry(self):
+    async def test_popup_parallel_order_deduplication_progress_and_recovery(self):
         page = await self.open_app()
         files = self.files
         await page.locator("#guides").set_input_files([*files, {**files[0], "name": "cópia.pdf"}])
@@ -341,7 +342,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
             return stats, await self.measurement(page, successes)
 
         stats, measure = await analyze(4)
-        await expect(page.locator("#analysis-status")).to_contain_text("4 guias concluídas · 1 guia falhada")
+        await expect(page.locator("#analysis-status")).to_contain_text("4 documentos analisados · 1 falha")
         await expect(page.locator("#analysis-status")).to_contain_text("cópias idênticas")
         self.assertEqual(stats["peak"], 3)
         self.assertEqual(stats["quota"], 5)
@@ -359,16 +360,24 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator(".logistics-document textarea")).to_have_count(3)
         await expect(page.get_by_role("button", name="Aprovar", exact=True).first).to_be_disabled()
 
-        retried, second = await analyze(1)
-        await expect(page.locator("#analysis-status")).to_contain_text("1 guia analisada")
-        await expect(page.locator("#analysis-status")).to_contain_text("4 guias reutilizadas")
-        self.assertIn("A analisar guias — 1 de 1 concluída.", await page.evaluate("progress"))
-        self.assertEqual(retried["quota"], 6)
-        self.assertEqual(len(retried["uploads"]), 6)
-        self.assertEqual(retried["started"][-1], 2)
-        self.assertEqual(len(set(x["requestId"] for x in retried["uploads"])), 6)
+        # A provider error has uncertain billing. A new batch must not resend
+        # the failed file. Complete only that sheet locally in its original slot.
+        retried, second = await analyze(0)
+        await expect(page.locator("#analysis-status")).to_contain_text("4 resultados reutilizados")
+        self.assertEqual(retried["quota"], 5)
+        self.assertEqual(len(retried["uploads"]), 5)
+        self.assertEqual(len(set(x["requestId"] for x in retried["uploads"])), 5)
         self.assertTrue(all(x["desktop"] for x in retried["uploads"]))
-        self.assertEqual(len([v for v in second["requestMs"] if v]), 1)
+        self.assertEqual(second["requestMs"], [])
+        await expect(page.locator(".retry-entry")).to_have_count(0)
+        await page.locator(".manual-entry").click()
+        form = page.locator("#manual-sheet")
+        await form.locator("[name=guideNumber]").fill("GT 002/26")
+        await form.locator("[name=loadingDate]").fill("2026-12-10")
+        await form.locator("[name=loadingWarehouse]").select_option("Braga")
+        await form.locator("[name=unloadingWarehouse]").select_option("Negrais")
+        await form.locator("textarea").fill("1 ch Amostra sintética 002")
+        await form.locator("[type=submit]").click()
         for call in retried["openAI"]:
             self.assertEqual((call["model"], call["effort"], call["store"]), ("gpt-6-luna", "medium", False))
         cards = page.locator(".logistics-document")
@@ -389,7 +398,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await expect(cards.first.get_by_role("button", name="Aprovar", exact=True)).to_be_enabled()
         self.assertEqual(self.unexpected, [])
         print("Paralelismo sintético", json.dumps({
-            "peak": stats["peak"], "completed": stats["completed"], "first": measure, "retry": second,
+            "peak": stats["peak"], "completed": stats["completed"], "first": measure, "cached": second,
         }))
 
     async def test_success_and_cache_only_reanalysis(self):
@@ -402,8 +411,8 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await expect(button).to_be_enabled(timeout=15000)
         first = await self.measurement(page, 2)
         self.assertEqual(len(first["requestMs"]), 2)
-        self.assertIn("A analisar guias — 2 de 2 concluídas.", await page.evaluate("progress"))
-        await expect(page.locator("#analysis-status")).to_contain_text("2 guias analisadas · Média de")
+        self.assertIn("A analisar · 2 de 2 ficheiros", await page.evaluate("progress"))
+        await expect(page.locator("#analysis-status")).to_contain_text("2 documentos analisados · 2 guias oficiais distintas")
         final = await page.locator("#analysis-time").inner_text()
         await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         await expect(page.locator("#analysis-time")).to_have_text(final)
@@ -411,7 +420,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await expect(button).to_be_enabled(timeout=15000)
         reused = await self.measurement(page, 0)
         self.assertEqual(reused["requestMs"], [])
-        await expect(page.locator("#analysis-status")).to_have_text("2 guias reutilizadas.")
+        await expect(page.locator("#analysis-status")).to_contain_text("2 resultados reutilizados")
         stats = json.loads((await asyncio.to_thread(self.local, "/metrics"))[2])
         self.assertEqual(stats["quota"], 2)
         self.assertEqual(self.unexpected, [])
@@ -461,7 +470,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator("#analyze-guides")).to_be_enabled(timeout=15000)
         failed = await self.measurement(page, 0)
         self.assertEqual(len(failed["requestMs"]), 1)
-        await expect(page.locator("#analysis-status")).to_contain_text("1 guia falhada")
+        await expect(page.locator("#analysis-status")).to_contain_text("1 falha")
         await expect(page.locator(".logistics-document")).to_have_count(0)
         self.assertEqual(self.unexpected, [])
 
