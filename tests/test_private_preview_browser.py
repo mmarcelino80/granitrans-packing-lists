@@ -497,7 +497,10 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         page.reload()
         page.locator("#guides").set_input_files(good)
         page.locator("#analyze-guides").click()
-        expect(page.locator("#analysis-status")).to_contain_text("Não foi possível")
+        expect(page.locator("#analysis-status")).to_contain_text("1 falha")
+        expect(page.locator("#file-list .file-failure")).to_contain_text(
+            re.compile(r"Não foi possível|Leitura não confirmada"))
+        expect(page.locator("#file-list .retry-entry")).to_have_count(0)
         expect(page.locator(".logistics-document")).to_have_count(0)
         self.assertEqual(len([record for record in self.backend if record[0] == "extract"]), 1)
         self.assert_metric("live", CASE)

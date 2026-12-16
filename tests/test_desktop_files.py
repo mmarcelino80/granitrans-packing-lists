@@ -38,11 +38,12 @@ export function createExtractionClient() {
       if (!desktop) throw new Error('Desktop only');
       return {};
     },
-    finish() { probe.finished++; },
+    finish() { document.body.dataset.finished = ++probe.finished; },
     async extract(file, token, requestId, onUpstream, diagnostic) {
       const name = file.name;
       const start = performance.now();
       probe.requests.push(name);
+      document.body.dataset.requests = probe.requests.length;
       const failure = await new Promise(resolve => waiting.set(name, resolve));
       const durationMs = Math.round(performance.now() - start);
       if (failure) {
@@ -127,7 +128,7 @@ class DesktopFileTests(unittest.TestCase):
         self.page.locator("#guides").set_input_files(self.files)
         self.assertEqual(self.page.evaluate("probe.requests"), [])
         self.page.locator("#analyze-guides").click()
-        self.page.wait_for_function("probe.requests.length === 3")
+        expect(self.page.locator("body")).to_have_attribute("data-requests", "3")
         self.assertEqual(self.page.evaluate("probe.requests"), NAMES)
         expect(self.rows.locator(".file-state")).to_have_count(3)
 
@@ -144,7 +145,7 @@ class DesktopFileTests(unittest.TestCase):
 
         self.release(1, failure)
         self.release(0)
-        self.page.wait_for_function("probe.finished === 1")
+        expect(self.page.locator("body")).to_have_attribute("data-finished", "1")
         expect(self.editor).to_have_value(re.compile(r"4 ch Azul Fictício[\s\S]+9 ch Verde Fictício"))
         expect(self.rows.first.locator(".file-state")).to_contain_text("4")
         expect(self.failed.locator(".file-state")).to_contain_text(re.compile("falh|tempo|comunicação", re.I))
@@ -247,7 +248,7 @@ class DesktopFileTests(unittest.TestCase):
         self.page.evaluate("probe.cancelLogin = false")
         self.page.locator("#guides").set_input_files({**self.files[0], "name":"copia.jpg"})
         self.page.locator("#analyze-guides").click()
-        self.page.wait_for_function("probe.finished === 1 || probe.requests.length > 0")
+        expect(self.page.locator("body")).to_have_attribute("data-finished", "1")
         self.assertEqual(self.page.evaluate("probe.requests"), [])
         self.assertEqual(self.editor.input_value().count("Material de teste"), 1)
 
@@ -257,9 +258,9 @@ class DesktopFileTests(unittest.TestCase):
         self.confirm(retry, False)
         self.assertEqual(self.page.evaluate("probe.requests"), NAMES)
         self.confirm(retry, True)
-        self.page.wait_for_function("probe.requests.length === 4")
+        expect(self.page.locator("body")).to_have_attribute("data-requests", "4")
         self.release(1)
-        self.page.wait_for_function("probe.finished === 2")
+        expect(self.page.locator("body")).to_have_attribute("data-finished", "2")
         self.verify_full_list()
         self.assertEqual(self.page.evaluate("probe.requests"), [*NAMES, NAMES[1]])
 
@@ -271,7 +272,7 @@ class DesktopFileTests(unittest.TestCase):
         # uncertain request into a fresh one.
         self.page.locator("#guides").set_input_files({**self.files[1], "name": "outra.jpg"})
         self.page.locator("#analyze-guides").click()
-        self.page.wait_for_function("probe.finished === 2 || probe.requests.length > 3")
+        expect(self.page.locator("body")).to_have_attribute("data-finished", "2")
         self.assertEqual(self.page.evaluate("probe.requests"), NAMES)
         expect(self.editor).to_have_value(original)
         expect(self.approve).to_be_disabled()
@@ -282,11 +283,11 @@ class DesktopFileTests(unittest.TestCase):
             self.files[0], {**self.files[0], "name": "copia.jpg"}, self.files[2],
         ])
         self.page.locator("#analyze-guides").click()
-        self.page.wait_for_function("probe.requests.length >= 2")
+        expect(self.page.locator("body")).to_have_attribute("data-requests", "2")
         self.assertEqual(self.page.evaluate("probe.requests"), [NAMES[0], NAMES[2]])
         self.release(2)
         self.release(0)
-        self.page.wait_for_function("probe.finished === 1")
+        expect(self.page.locator("body")).to_have_attribute("data-finished", "1")
         expect(self.rows.nth(1).locator(".file-state")).to_contain_text("Cópia idêntica")
         expect(self.editor).to_have_value(re.compile(r"4 ch Azul Fictício"))
         self.assertEqual(self.editor.input_value().count("Azul Fictício"), 1)
