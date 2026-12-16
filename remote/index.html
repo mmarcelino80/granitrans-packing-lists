@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="pt-PT">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src wss://granitrans-camera.mmarcelino-pt.workers.dev; img-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<title>Câmara remota · Granitrans</title>
+<link rel="stylesheet" href="phone.css">
+<main>
+<img src="../assets/granitrans-logo.png" width="172" alt="Granitrans">
+<h1>Câmara remota</h1>
+<p role="status">A ligar ao computador…</p>
+<img id="preview" alt="Fotografia da guia" hidden>
+<button id="send" hidden>Enviar para o computador</button>
+<button id="capture" disabled>Fotografar guia</button>
+<input hidden type="file" accept="image/*" capture="environment">
+<button id="end">Desligar</button>
+<small>Envie apenas fotografias para o seu computador. A análise começa no computador.</small>
+</main>
+<script type="module" src="phone.mjs"></script>
+</html>

@@ -43,6 +43,7 @@ const safeRetryWindow = 24 * 60 * 60 * 1000;
 let extractionClient;
 let logistics;
 let catalog;
+let stopCamera;
 let desktopDate = '';
 if (extractionWorkerUrl) {
   ui['analysis-actions'].hidden = false;
@@ -470,6 +471,7 @@ ui['clear-demo'].addEventListener('click', () => {
 });
 
 function resetShipment(date) {
+  stopCamera?.();
   state.demo = false;
   state.route = [];
   state.customDestinations = [];
@@ -499,6 +501,7 @@ const reviewFields = [
 ];
 
 function analysisControls() {
+  ui['remote-camera'].disabled = state.analyzing || state.demo;
   catalog?.updateControls();
   ui['new-packing-list'].disabled = state.analyzing;
   ui['analyze-guides'].disabled = !extractionClient || state.demo
@@ -672,6 +675,7 @@ ui['analyze-guides'].addEventListener('click', async () => {
     setMessage(ui['analysis-status'], 'Selecione até cinco guias por análise.');
     return;
   }
+  stopCamera?.();
   state.analyzing = true;
   state.failedAnalysis = false;
   const desktop = Boolean(logistics) && !small.matches;
@@ -943,6 +947,22 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
     route: state.route, guides: state.guides, date: ui.date.value, desktopDate, busy: state.analyzing,
     catalog: catalog?.articles,
   }));
+  const cameraButton = ui['remote-camera'];
+  cameraButton.hidden = small.matches;
+  const showCamera = () => { cameraButton.hidden = small.matches; };
+  small.addEventListener('change',showCamera);
+  cameraButton.onclick = async () => {
+    cameraButton.disabled = true;
+    try {
+      const {install} = await import('./remote/desktop.mjs');
+      small.removeEventListener('change',showCamera);
+      stopCamera = install({button:cameraButton, small, files:()=>state.guides,
+        attach:file=>attachGuides([file]), busy:()=>state.analyzing || state.demo});
+      cameraButton.onclick();
+    } catch {
+      setMessage(ui['file-error'], 'Câmara indisponível. Volte a tentar ou anexe a guia manualmente.');
+    } finally { analysisControls(); }
+  };
   catalog = createCatalogUI({ small, analyzing: () => state.analyzing, changed: () => logistics.render() });
   ui['guides-processing-note'].textContent = 'Adicione as guias e selecione Analisar guias.';
 }

@@ -1266,3 +1266,8 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   #catalog-settings { margin-right: -10px; }
   html:not(.desktop-pwa) #catalog-settings { display: none; }
 }
+
+#remote-camera {margin-top:12px;font-size:.9rem;min-height:38px}
+.remote-panel:not([hidden]) {display:grid;justify-items:center;gap:8px;margin-top:12px;padding:14px;text-align:center;border:1px solid #dce0e3;border-radius:8px;font-size:.9rem}
+.remote-panel canvas {width:min(100%,265px);image-rendering:pixelated}
+.remote-panel button {min-height:36px;font-size:.9rem}

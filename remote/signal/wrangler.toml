@@ -1,0 +1,17 @@
+name = "granitrans-camera"
+main = "worker.mjs"
+compatibility_date = "2026-11-19"
+workers_dev = true
+preview_urls = false
+[observability]
+enabled = false
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "64031"
+simple = { limit = 30, period = 60 }
