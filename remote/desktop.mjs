@@ -1,92 +1,101 @@
-import {connect, newSecret, limit, digest} from './link.mjs';
+import {connect} from './link.mjs';
 import {draw} from './qr.mjs';
+import {receive} from './transfer.mjs';
 
-export function install({button, small, files, attach, busy}) {
+export function install({button, small, files, attach, busy, pending}) {
   const panel = document.createElement('div');
   panel.className = 'remote-panel';
-  panel.innerHTML = '<strong>Câmara remota</strong><canvas aria-label="Código QR de ligação"></canvas><span role="status"></span><button type="button" class="outline">Desligar</button>';
+  panel.innerHTML = `
+    <strong>Câmara remota</strong>
+    <canvas aria-label="Código QR de ligação" hidden></canvas>
+    <span role="status"></span>
+    <small></small>
+    <progress max="100" aria-label="Receção da fotografia" hidden></progress>
+    <button type="button" class="outline">Desligar</button>`;
   button.after(panel);
-  const canvas = panel.querySelector('canvas');
-  const status = panel.querySelector('span');
-  let stop, number = 0;
-  panel.hidden = true;
+  const canvas = panel.querySelector('canvas'), status = panel.querySelector('span');
+  const title = panel.querySelector('strong'), detail = panel.querySelector('small');
+  const action = panel.querySelector('button'), bar = panel.querySelector('progress');
+  let stop, cancel, countdown, number = 0;
+  function hideQR() {
+    clearInterval(countdown);
+    canvas.hidden = true;
+    canvas.width = canvas.height = 0;
+    detail.textContent = '';
+  }
   function reset() {
     stop?.();
+    hideQR();
     panel.hidden = true;
     button.hidden = small.matches;
   }
-  panel.querySelector('button').onclick = reset;
-  small.addEventListener('change',reset);
-  window.addEventListener('pagehide',reset);
+  action.onclick = () => { reset(); button.focus(); };
+  small.addEventListener('change', reset);
+  window.addEventListener('pagehide', reset);
   reset();
-  button.onclick = () => {
-    if (busy() || small.matches || stop) return;
-    if (!window.RTCPeerConnection || !crypto.subtle) return alert('A ligação requer WebRTC e HTTPS.');
-    const secret = newSecret();
-    draw(canvas, new URL('./remote/#'+secret,location.href).href);
-    canvas.hidden = false;
+
+  function start(popup) {
+    if (busy() || small.matches || stop || !popup || popup.closed) {
+      popup?.close();
+      return;
+    }
     button.hidden = true;
     panel.hidden = false;
-    panel.querySelector('button').textContent = 'Cancelar';
-    status.textContent = 'Leia o QR com a câmara do telemóvel na mesma rede Wi-Fi. Válido por 2 minutos.';
-    stop = connect(secret,true,(dc,refresh,close) => {
-      canvas.hidden = true;
-      canvas.width = 0;
-      status.textContent = 'Telemóvel ligado. Fotografe a primeira guia.';
-      panel.querySelector('button').textContent = 'Desligar';
-      let meta, chunks = [], total = 0, checking = false, count = 0, timer;
-      dc.addEventListener('close',()=>clearTimeout(timer));
-      dc.onmessage = async ({data}) => {
-        try {
-          if (checking || busy() || ++count > 30000) throw Error();
-          if (!meta) {
-            if (typeof data !== 'string' || data.length > 200) throw Error();
-            meta = JSON.parse(data);
-            if (!Number.isInteger(meta.size) || meta.size < 1 || meta.size > limit ||
-                !/^[a-f0-9]{64}$/.test(meta.hash)) throw Error();
-            status.textContent = 'A receber fotografia…';
-            timer = setTimeout(()=>close('Transferência incompleta. Volte a ligar.'),45000);
-            return;
-          }
-          if (!(data instanceof ArrayBuffer) || !data.byteLength || data.byteLength>16384 ||
-              (total+=data.byteLength)>meta.size || chunks.length>=640) throw Error();
-          chunks.push(data);
-          if (total !== meta.size) return;
-          checking = true;
-          const file = new File(chunks,'Câmara-'+String(number+1).padStart(3,'0')+'.jpg',{type:'image/jpeg'});
-          if (await digest(file) !== meta.hash) throw Error();
-          const head = new Uint8Array(await file.slice(0,3).arrayBuffer());
-          if (head.join(',') !== '255,216,255') throw Error();
-          const bitmap = await createImageBitmap(file);
-          bitmap.close();
-          const snapshot = files().slice();
-          let duplicate = false;
-          for (const other of snapshot) {
-            if (file.size === other.size && await digest(other) === meta.hash && files().includes(other)) duplicate = true;
-          }
-          if (dc.readyState !== 'open' || busy() || small.matches || files().length>=50) throw Error();
-          if (!duplicate) {
-            number++;
-            attach(file);
-          }
-          status.textContent = duplicate ? 'Fotografia já anexada.' : file.name+' recebida. Pode fotografar outra guia.';
-          dc.send(duplicate ? 'duplicate' : 'ok');
-          clearTimeout(timer);
-          refresh();
-          meta = null;
-          chunks = [];
-          total = 0;
-          checking = false;
-        } catch { clearTimeout(timer); close('Envio interrompido. Confira os anexos e volte a ligar.'); }
-      };
-    },message=>{
-      stop = null;
-      canvas.width = 0;
-      canvas.hidden = true;
-      status.textContent = message;
-      panel.querySelector('button').textContent = 'Fechar';
-      button.hidden = small.matches;
+    title.textContent = 'Câmara remota';
+    action.textContent = 'Cancelar';
+    status.textContent = 'A autorizar este computador…';
+    stop = connect({
+      popup,
+      onInvite(token, deadline) {
+        draw(canvas, new URL('./remote/#' + token, location.href).href);
+        canvas.hidden = false;
+        status.textContent = 'Na mesma rede Wi-Fi, leia o QR com a câmara do telemóvel.';
+        const tick = () => {
+          const left = Math.ceil((deadline - Date.now()) / 1000);
+          if (left <= 0) return stop('O código QR expirou.');
+          detail.textContent = 'Válido por ' + left + ' s · Não partilhe este código.';
+        };
+        tick();
+        countdown = setInterval(tick, 1000);
+        panel.scrollIntoView({block:'nearest'});
+      },
+      onPairing() {
+        hideQR();
+        status.textContent = 'A ligar ao telemóvel…';
+      },
+      onOpen(dc, session) {
+        hideQR();
+        panel.classList.add('linked');
+        title.textContent = 'Telemóvel ligado';
+        status.textContent = 'Fotografe a primeira guia.';
+        action.textContent = 'Desligar';
+        cancel = receive(dc, session, {
+          files, attach, pending, busy: () => small.matches || busy(),
+          next: () => number + 1,
+          progress(value) {
+            bar.hidden = false;
+            bar.value = value;
+            status.textContent = value === 100 ? 'A verificar a fotografia…' : 'A receber fotografia…';
+          },
+          received(file) {
+            bar.hidden = true;
+            if (file) number++;
+            status.textContent = file ? file.name + ' recebida.' : 'Fotografia já anexada.';
+          },
+        });
+      },
+      onEnd(message) {
+        cancel?.();
+        cancel = stop = null;
+        hideQR();
+        bar.hidden = true;
+        panel.classList.remove('linked');
+        title.textContent = 'Câmara desligada';
+        status.textContent = message;
+        action.textContent = 'Fechar';
+        button.hidden = panel.hidden = small.matches;
+      },
     });
-  };
-  return reset;
+  }
+  return {start, reset, newList() { reset(); number = 0; }};
 }

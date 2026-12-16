@@ -333,7 +333,7 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_success_and_cache_only_reanalysis(self):
         page = await self.open_app(width=861)
-        await expect(page.locator(".app-version")).to_have_text("v0.3.3")
+        await expect(page.locator(".app-version")).to_have_text("v0.4.0")
         await expect(page.locator(".app-version")).to_be_visible()
         await page.locator("#guides").set_input_files([self.files[0], self.files[2]])
         button = page.locator("#analyze-guides")

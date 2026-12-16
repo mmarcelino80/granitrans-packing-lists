@@ -1,95 +1,140 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {newSecret,digest,connect,limit} from '../remote/link.mjs';
+import {digest, newSecret, invite, readInvite, connect, idleLifetime, qrLifetime} from '../remote/link.mjs';
 import {draw} from '../remote/qr.mjs';
-import worker,{Room} from '../remote/signal/worker.mjs';
-import {install} from '../remote/desktop.mjs';
+import {limit} from '../remote/images.mjs';
+import {header, isDuplicate, receive, sendPhoto, chunkSize} from '../remote/transfer.mjs';
 
-test('random 256 bit keys and QR with quiet zone',()=>{
-  const key = newSecret();
-  assert.match(key,/^[a-f0-9]{64}$/);
-  assert.notEqual(key,newSecret());
-  const cells=[];
-  const canvas={getContext:()=>({fillRect:(...args)=>cells.push(args)})};
-  draw(canvas,'https://mmarcelino80.github.io/granitrans-packing-lists/remote/#'+key);
-  assert.ok(cells.length>500);
-  assert.ok(cells.slice(1).every(([x,y])=>x>=20 && y>=20 && x<canvas.width-20 && y<canvas.height-20));
+const png = new File([Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64',
+)], 'test.png', {type:'image/png'});
+const meta = {id:1, hash:await digest(png), size:png.size, type:png.type};
+
+test('local QR, canonical secret, quiet zone, strict lifetime and no query', () => {
+  const secret = newSecret(), room = newSecret();
+  assert.match(secret, /^[0-9a-f]{64}$/);
+  assert.notEqual(secret, room);
+  const token = invite(room, secret);
+  assert.deepEqual(readInvite(token), {room, secret});
+  for (const bad of ['', token+'=', token.slice(1), token.slice(0, -1)+'!', 'a'.repeat(86)]) {
+    assert.equal(readInvite(bad), null);
+  }
+  assert.equal(qrLifetime, 120000);
+  assert.equal(idleLifetime, 600000);
+  const cells = [];
+  const canvas = {getContext:() => ({fillRect:(...args) => cells.push(args)})};
+  draw(canvas, 'https://mmarcelino80.github.io/granitrans-packing-lists/remote/#' + token);
+  assert.ok(cells.length > 500);
+  assert.ok(cells.slice(1).every(([x,y]) => x>=20 && y>=20 && x<canvas.width-20 && y<canvas.height-20));
 });
-test('reject invalid QR before network', async()=>{
-  await new Promise(resolve=>connect('bad',false,assert.fail,resolve));
+
+test('reject invalid QR before network', async t => {
+  globals(t);
+  await new Promise(resolve => connect({ticket:null, onOpen:assert.fail, onEnd:resolve}));
 });
-test('signal service rejects wrong origin, wrong path, rate limit and phone without PC',async()=>{
-  const url = 'https://example.org/'+newSecret()+'/phone';
-  const headers = {Origin:'https://mmarcelino80.github.io',Upgrade:'websocket'};
-  assert.equal((await worker.fetch(new Request(url))).status,403);
-  assert.equal((await worker.fetch(new Request(url+'?extra',{headers}))).status,403);
-  assert.equal((await worker.fetch(new Request(url,{headers}),{LIMIT:{limit:()=>({success:false})}})).status,429);
-  assert.equal(new Room().fetch(new Request(url,{headers})).status,409);
+
+function globals(t) {
+  globalThis.window = new EventTarget();
+  globalThis.document = new EventTarget();
+  t.after(() => {
+    for (const name of ['window','document','RTCPeerConnection','createImageBitmap']) delete globalThis[name];
+  });
+}
+
+test('expiry is absolute even with a suspended tab, and cancels stale events', async t => {
+  globals(t);
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval'], now:1});
+  globalThis.RTCPeerConnection = class {
+    createDataChannel() { return {close(){}}; }
+    close() {}
+  };
+  const ended = [];
+  const popup = {location:{replace(){}}, postMessage(){}, close(){this.closed=true;}};
+  const stop = connect({popup, onInvite:assert.fail, onOpen:assert.fail, onEnd:r => ended.push(r)});
+  t.mock.timers.setTime(qrLifetime+1);
+  document.dispatchEvent(new Event('visibilitychange'));
+  stop();
+  assert.equal(ended.length, 1);
+  assert.match(ended[0], /expirou/);
+  assert.equal(popup.closed, true);
 });
-test('room allows a single pair and one binary frame per direction',t=>{
-  const peers=[];
-  t.mock.method(globalThis,'Response',function(body,options){return options});
-  globalThis.WebSocketPair=class {
-    constructor(){
-      const server = new EventTarget();
-      Object.assign(server,{accept(){},close(){this.closed=true},send(data){this.last=data}});
-      peers.push(server);
-      return {client:{},server};
+
+test('strict header size, format, digest, id and image limits', () => {
+  assert.deepEqual(header(JSON.stringify(meta)), meta);
+  for (const invalid of [{size:0},{size:limit+1},{size:3.1},{size:'1'},{type:'application/pdf'},
+    {hash:'a'.repeat(63)},{hash:[meta.hash]},{id:0},{id:-1}]) {
+    assert.throws(() => header(JSON.stringify({...meta,...invalid})));
+  }
+  for (const data of ['null', '', new ArrayBuffer(16), ' '.repeat(201)]) assert.throws(() => header(data));
+});
+
+function harness(t, more={}) {
+  globals(t);
+  globalThis.createImageBitmap = async () => ({width:1,height:1,close(){}});
+  const files = [], events = [], replies = [];
+  const dc = {readyState:'open', send(data) { replies.push(JSON.parse(data)); events.push('ack'); }};
+  const cancel = receive(dc, {check:() => true, touch(){}, stop(){events.push('stop');}}, {
+    files:() => files, attach:f => files.push(f), busy:() => false, next:() => files.length+1,
+    pending:x => events.push(x), progress(){}, received:() => events.push('listed'), ...more,
+  });
+  return {files, events, replies, cancel, send:data => dc.onmessage({data})};
+}
+
+test('ack follows validated attachment, duplicate requires same bytes, removal allows reattachment', async t => {
+  const {files, events, replies, cancel, send} = harness(t);
+  for (const id of [1,2,3]) {
+    if (id===3) files.length = 0;
+    await send(JSON.stringify({...meta,id}));
+    assert.equal(replies.length,id-1);
+    await send(await png.arrayBuffer());
+    assert.equal(files.length,1);
+    assert.equal(files[0].name, 'Câmara-001.png');
+    assert.deepEqual(events.slice(-3), ['listed','ack',false]);
+    assert.deepEqual(replies.at(-1), {hash:meta.hash,id,result:id===2?'duplicate':'ok'});
+  }
+  cancel();
+});
+
+test('duplicate detection is stable when removing a manual file during hashing', async () => {
+  const files = [new Blob([new Uint8Array(png.size)]),png];
+  const pending = isDuplicate(png, meta.hash, () => files);
+  files.shift();
+  assert.equal(await pending, true);
+});
+
+for (const mode of ['tamper','oversize','partial','short','unlisted','cancel','replayed id','too many']) {
+  test('no false success on ' + mode, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const {events, files, replies, send, cancel} = harness(t, mode==='unlisted' ? {attach(){}} : {});
+    if (mode==='too many') files.push(...Array(50).fill(new Blob(['x'])));
+    const bytes = new Uint8Array(await png.arrayBuffer());
+    if (mode==='tamper') bytes[18] ^= 0x4;
+    await send(JSON.stringify({...meta, size:mode==='oversize' ? limit+1 : meta.size, id:mode==='replayed id'?2:1}));
+    if (mode==='partial') t.mock.timers.tick(45001);
+    else if (mode==='cancel') {
+      const reading = send(bytes.buffer);
+      cancel();
+      await reading;
+    } else if (mode!=='oversize' && mode!=='replayed id') {
+      await send(mode==='short' ? bytes.slice(0,10).buffer : bytes.buffer);
     }
-  };
-  const room=new Room();
-  const request = role=>room.fetch(new Request('https://example.org/x/'+role));
-  assert.equal(request('pc').status,101);
-  assert.equal(request('phone').status,101);
-  assert.equal(request('phone').status,409);
-  assert.equal(peers[0].last,'ready');
-  const msg=new MessageEvent('message',{data:new ArrayBuffer(300)});
-  peers[0].dispatchEvent(msg);
-  assert.equal(peers[1].last,msg.data);
-  peers[0].dispatchEvent(msg);
-  assert.ok(peers.every(p=>p.closed));
-  delete globalThis.WebSocketPair;
-});
-test('desktop accepts verified chunks once, rejects damaged or oversized transfers',async()=>{
-  const node=()=>({addEventListener(){},getContext:()=>({fillRect(){}})});
-  const nodes={canvas:node(),span:node(),button:node()};
-  globalThis.document={createElement:()=>({querySelector:k=>nodes[k]})};
-  globalThis.window={...node(),RTCPeerConnection:true};
-  globalThis.location={href:'https://example.org/'};
-  globalThis.createImageBitmap=async()=>({close(){}});
-  let dc;
-  globalThis.RTCPeerConnection=class {
-    createDataChannel(){return dc={...node(),readyState:'open',send(s){this.reply=s},close(){this.readyState='closed'}}}
-    close(){}
-  };
-  globalThis.WebSocket=class {close(){}};
-  const button={after(){}},files=[];
-  const reset=install({button,small:node(),files:()=>files,attach:f=>files.push(f),busy:()=>false});
-  const open=async()=>{
-    button.onclick();
-    await new Promise(r=>setTimeout(r,25));
-    dc.onopen();
-  };
-  const send=data=>dc.onmessage({data});
-  const bytes=new Uint8Array(18000);
-  bytes.set([255,216,255]);
-  const hash=await digest(new Blob([bytes]));
-  const transfer=async()=>{
-    await send(JSON.stringify({size:bytes.length,hash}));
-    await send(bytes.slice(0,16384).buffer);
-    await send(bytes.slice(16384).buffer);
-  };
-  await open();
-  await transfer();
-  assert.equal(dc.reply,'ok');
-  await transfer();
-  assert.equal(dc.reply,'duplicate');
-  bytes[10]=8;
-  await transfer();
-  assert.equal(dc.readyState,'closed');
-  await open();
-  await send(JSON.stringify({size:limit+1,hash}));
-  assert.equal(dc.readyState,'closed');
-  assert.equal(files.length,1);
-  reset();
+    assert.equal(files.length, mode==='too many'?50:0);
+    assert.equal(replies.length,0);
+    assert.ok(events.includes(false));
+    if (mode!=='cancel') assert.ok(events.includes('stop'));
+  });
+}
+
+test('bounded chunks and backpressure, no send after teardown', async () => {
+  const sent = [], dc = Object.assign(new EventTarget(), {bufferedAmount:300000, send:x=>sent.push(x)});
+  const file = new Blob([new Uint8Array(chunkSize*2+9)], {type:'image/jpeg'});
+  const work = sendPhoto(dc,file,1,()=>true,()=>{});
+  await new Promise(r=>setTimeout(r,20));
+  assert.ok(sent.length <= 1);
+  dc.bufferedAmount=0;
+  dc.dispatchEvent(new Event('bufferedamountlow'));
+  await work;
+  assert.deepEqual(sent.slice(1).map(x=>x.byteLength), [chunkSize,chunkSize,9]);
+  await assert.rejects(sendPhoto(dc,file,2,()=>false,()=>{}));
+  assert.equal(sent.length,4);
 });

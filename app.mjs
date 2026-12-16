@@ -43,7 +43,13 @@ const safeRetryWindow = 24 * 60 * 60 * 1000;
 let extractionClient;
 let logistics;
 let catalog;
-let stopCamera;
+let camera, openingCamera, receivingPhoto = false;
+function closeCamera(newList = false) {
+  openingCamera?.close();
+  openingCamera = null;
+  if (newList) camera?.newList();
+  else camera?.reset();
+}
 let desktopDate = '';
 if (extractionWorkerUrl) {
   ui['analysis-actions'].hidden = false;
@@ -471,7 +477,7 @@ ui['clear-demo'].addEventListener('click', () => {
 });
 
 function resetShipment(date) {
-  stopCamera?.();
+  closeCamera(true);
   state.demo = false;
   state.route = [];
   state.customDestinations = [];
@@ -501,10 +507,10 @@ const reviewFields = [
 ];
 
 function analysisControls() {
-  ui['remote-camera'].disabled = state.analyzing || state.demo;
+  ui['remote-camera'].disabled = state.analyzing || state.demo || Boolean(openingCamera);
   catalog?.updateControls();
   ui['new-packing-list'].disabled = state.analyzing;
-  ui['analyze-guides'].disabled = !extractionClient || state.demo
+  ui['analyze-guides'].disabled = !extractionClient || state.demo || receivingPhoto
     || !state.guides.length || state.analyzing || Boolean(state.review && !state.failedAnalysis);
   ui['continue-manual'].hidden = !state.failedAnalysis || state.analyzing;
   ui['discard-review'].disabled = state.analyzing;
@@ -668,14 +674,14 @@ function analysisSummary(total, { completed, failed, reused }, detail) {
 
 ui['analyze-guides'].addEventListener('click', async () => {
   const started = performance.now();
-  if (!extractionClient || state.demo || state.analyzing
+  if (!extractionClient || state.demo || state.analyzing || receivingPhoto
     || (state.review && !state.failedAnalysis) || !state.guides.length) return;
   const files = [...state.guides];
   if (!logistics && files.length > 5) {
     setMessage(ui['analysis-status'], 'Selecione até cinco guias por análise.');
     return;
   }
-  stopCamera?.();
+  closeCamera();
   state.analyzing = true;
   state.failedAnalysis = false;
   const desktop = Boolean(logistics) && !small.matches;
@@ -925,7 +931,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   });
   newList.addEventListener('click', () => {
     if (small.matches || state.analyzing || dialog.open) return;
-    const hasWork = state.guides.length || ui.date.value || ui.date.validity.badInput || desktopDate
+    const hasWork = receivingPhoto || state.guides.length || ui.date.value || ui.date.validity.badInput || desktopDate
       || pastedCount || state.completedGuides.size || state.failedAnalysis || !ui['analysis-status'].hidden
       || !ui['file-error'].hidden || state.route.length || state.customDestinations.length || ui['custom-name'].value;
     if (hasWork) dialog.showModal();
@@ -949,19 +955,43 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   }));
   const cameraButton = ui['remote-camera'];
   cameraButton.hidden = small.matches;
-  const showCamera = () => { cameraButton.hidden = small.matches; };
-  small.addEventListener('change',showCamera);
+  small.addEventListener('change', () => {
+    if (small.matches) closeCamera();
+    cameraButton.hidden = small.matches;
+    analysisControls();
+  });
+  window.addEventListener('pagehide', () => closeCamera());
+  window.addEventListener('pageshow', analysisControls);
   cameraButton.onclick = async () => {
-    cameraButton.disabled = true;
+    if (small.matches || state.analyzing || state.demo || openingCamera) return;
+    if (!window.RTCPeerConnection || !crypto.subtle || window.top !== window.self) {
+      setMessage(ui['file-error'], 'A câmara requer HTTPS e um navegador com WebRTC.');
+      return;
+    }
+    // Reserve the Access window synchronously while the click is still trusted.
+    const popup = window.open('about:blank', '_blank', 'popup,width=460,height=560');
+    if (!popup) {
+      setMessage(ui['file-error'], 'A janela de autenticação não abriu. Verifique a permissão de janelas de pop-up.');
+      return;
+    }
+    openingCamera = popup;
+    analysisControls();
     try {
       const {install} = await import('./remote/desktop.mjs');
-      small.removeEventListener('change',showCamera);
-      stopCamera = install({button:cameraButton, small, files:()=>state.guides,
-        attach:file=>attachGuides([file]), busy:()=>state.analyzing || state.demo});
-      cameraButton.onclick();
+      if (openingCamera !== popup || popup.closed) return;
+      camera ??= install({
+        button: cameraButton, small, files: () => state.guides,
+        attach: file => attachGuides([file]), busy: () => state.analyzing || state.demo,
+        pending(value) { receivingPhoto = value; analysisControls(); },
+      });
+      camera.start(popup);
     } catch {
-      setMessage(ui['file-error'], 'Câmara indisponível. Volte a tentar ou anexe a guia manualmente.');
-    } finally { analysisControls(); }
+      popup.close();
+      if (openingCamera === popup) setMessage(ui['file-error'], 'Câmara indisponível. Volte a tentar ou anexe a guia manualmente.');
+    } finally {
+      if (openingCamera === popup) openingCamera = null;
+      analysisControls();
+    }
   };
   catalog = createCatalogUI({ small, analyzing: () => state.analyzing, changed: () => logistics.render() });
   ui['guides-processing-note'].textContent = 'Adicione as guias e selecione Analisar guias.';

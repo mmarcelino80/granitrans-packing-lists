@@ -1,90 +1,209 @@
-// The fragment never enters HTTP. Only a hash and encrypted SDP reach the rendezvous.
+// The PC authorizes a short-lived room in a first-party Access window. Only
+// encrypted, data-only SDP crosses that window. Files use the ordered SCTP channel.
+const service = 'https://granitrans-camera.mmarcelino-pt.workers.dev';
 const enc = new TextEncoder();
-const hex = data => Array.from(new Uint8Array(data), b => b.toString(16).padStart(2,'0')).join('');
+const hex = data => Array.from(new Uint8Array(data), b => b.toString(16).padStart(2, '0')).join('');
+const bytes = value => Uint8Array.from(value.match(/../g), v => parseInt(v, 16));
 export const newSecret = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 export async function digest(file) {
-  return hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+  const data = file instanceof ArrayBuffer ? file : await file.arrayBuffer();
+  return hex(await crypto.subtle.digest('SHA-256', data));
 }
-export const limit = 10 * 1024 * 1024;
-const endpoint = 'wss://granitrans-camera.mmarcelino-pt.workers.dev';
-export function connect(secret, desktop, opened, ended) {
-  let socket, channel, peer, stopped = false, connected = false;
-  const timeout = setTimeout(() => stop('Ligação expirada. Gere outro QR e confirme a rede Wi-Fi.'),120000);
-  let idle;
-  function refresh() {
-    clearTimeout(idle);
-    idle = setTimeout(() => stop('Sessão terminada por inatividade.'),600000);
+
+export function invite(room, secret) {
+  return btoa(String.fromCharCode(...bytes(room + secret)))
+    .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+export function readInvite(value) {
+  if (typeof value !== 'string' || !/^[\w-]{86}$/.test(value)) return null;
+  const raw = hex(Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)));
+  const room = raw.slice(0, 64), secret = raw.slice(64);
+  return invite(room, secret) === value ? {room, secret} : null;
+}
+
+export const qrLifetime = 120000;
+export const idleLifetime = 600000;
+const connectionError = 'Sem ligação direta. Confirme se a rede Wi-Fi permite comunicação entre dispositivos.';
+const expired = 'O código QR expirou.';
+
+export function connect({popup, ticket, onInvite, onPairing, onOpen, onEnd}) {
+  const desktop = Boolean(popup);
+  let secret = popup ? newSecret() : ticket?.secret;
+  let room = ticket?.room, key;
+  let socket, channel, peer, timer, watchdog, disconnectTimer, negotiationTimer;
+  let stopped = false, connected = false, started = false, sent = false, received = false;
+  let deadline = Date.now() + qrLifetime;
+  const fail = () => stop(connectionError);
+  const post = data => popup.postMessage(data, service);
+
+  function releaseSignal() {
+    clearInterval(watchdog);
+    window.removeEventListener('message', fromPopup);
+    if (popup && !popup.closed) {
+      try { post('close'); popup.close(); } catch {}
+    }
+    if (socket) {
+      socket.onclose = socket.onmessage = socket.onerror = null;
+      socket.close();
+      socket = null;
+    }
+    key = secret = room = null;
   }
-  function stop(message='Ligação terminada.') {
+  function stop(message = 'Ligação terminada.') {
     if (stopped) return;
     stopped = true;
-    clearTimeout(timeout);
-    clearTimeout(idle);
-    channel?.close();
+    clearTimeout(timer);
+    clearTimeout(negotiationTimer);
+    clearTimeout(disconnectTimer);
+    document.removeEventListener('visibilitychange', check);
+    window.removeEventListener('pageshow', check);
+    window.removeEventListener('pagehide', leave);
+    window.removeEventListener('offline', fail);
+    releaseSignal();
+    if (channel) {
+      channel.onmessage = channel.onopen = channel.onclose = channel.onerror = null;
+      channel.close();
+    }
     peer?.close();
-    socket?.close();
-    ended(message);
+    onEnd(message);
   }
-  const fail = () => stop('Sem ligação. Confirme a mesma rede Wi-Fi e gere outro QR.');
+  const leave = () => stop();
+  function check() {
+    if (!stopped && Date.now() >= deadline) {
+      stop(connected ? 'Sessão terminada por inatividade.' : expired);
+    }
+    return !stopped;
+  }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (check()) schedule(); }, Math.max(1, deadline - Date.now()));
+  }
+  function touch() {
+    if (!check() || !connected) return false;
+    deadline = Date.now() + idleLifetime;
+    schedule();
+    return true;
+  }
   function setup(dc) {
     channel = dc;
     dc.binaryType = 'arraybuffer';
-    dc.onclose = () => stop();
+    dc.onclose = leave;
     dc.onerror = fail;
     dc.onopen = () => {
-      if (stopped) return;
+      if (!check()) return;
+      if (!received || !sent || connected) return fail();
       connected = true;
-      clearTimeout(timeout);
-      refresh();
-      socket.close();
-      opened(dc, refresh, stop);
+      clearTimeout(negotiationTimer);
+      releaseSignal();
+      touch();
+      onOpen(dc, {check, touch, stop});
     };
+  }
+  async function sendDescription() {
+    if (sent || !check() || !peer.localDescription || peer.iceGatheringState !== 'complete') return;
+    sent = true;
+    try {
+      const {type, sdp} = peer.localDescription;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({
+        name: 'AES-GCM', iv, additionalData: enc.encode(room + ':' + type),
+      }, key, enc.encode(sdp));
+      const frame = new Uint8Array(12 + data.byteLength);
+      frame.set(iv);
+      frame.set(new Uint8Array(data), 12);
+      if (frame.byteLength > 32768 || !check()) return fail();
+      if (desktop) post(frame.buffer);
+      else socket.send(frame.buffer);
+    } catch { fail(); }
+  }
+  async function local(description) {
+    if (!check()) return;
+    await peer.setLocalDescription(description);
+    await sendDescription();
+  }
+  async function receive(data) {
+    if (!check() || connected) return;
+    try {
+      if (desktop && typeof data === 'string' && /^room:[0-9a-f]{64}$/.test(data) && !room) {
+        room = data.slice(5);
+        onInvite(invite(room, secret), deadline);
+        try { popup.blur(); window.focus(); } catch { /* Focus is best effort. */ }
+        return;
+      }
+      if (!room || received) return fail();
+      if (desktop && data === 'ready' && !started) {
+        started = true;
+        onPairing();
+        negotiationTimer = setTimeout(fail, 20000);
+        return await local(await peer.createOffer());
+      }
+      if ((desktop && !sent) || !(data instanceof ArrayBuffer) ||
+          data.byteLength < 29 || data.byteLength > 32768) return fail();
+      received = true;
+      const type = desktop ? 'answer' : 'offer';
+      const plain = await crypto.subtle.decrypt({
+        name: 'AES-GCM', iv: data.slice(0, 12), additionalData: enc.encode(room + ':' + type),
+      }, key, data.slice(12));
+      const sdp = new TextDecoder('utf-8', {fatal:true}).decode(plain);
+      const media = sdp.match(/^m=.*/gm);
+      if (media?.length !== 1 || !media[0].startsWith('m=application ') ||
+          !/^a=fingerprint:/m.test(sdp) || /^a=candidate:.* typ (?!host\b)/m.test(sdp)) return fail();
+      if (!check()) return;
+      await peer.setRemoteDescription({type, sdp});
+      if (!desktop && check()) await local(await peer.createAnswer());
+    } catch { fail(); }
+  }
+  function fromPopup(event) {
+    if (event.origin !== service || event.source !== popup || connected) return;
+    if (event.data === 'authorize' && !room && check()) {
+      post('start');
+      return;
+    }
+    if (event.data === 'closed' && sent && received) return;
+    if (event.data === 'error' || event.data === 'closed') return fail();
+    receive(event.data);
   }
   async function start() {
-    if (!/^[0-9a-f]{64}$/.test(secret)) throw Error();
-    const raw = Uint8Array.from(secret.match(/../g), v => parseInt(v,16));
-    const key = await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
-    const room = hex(await crypto.subtle.digest('SHA-256',raw));
-    if (stopped) return;
+    if (!/^[a-f0-9]{64}$/.test(secret) || (!desktop && !/^[a-f0-9]{64}$/.test(room))) throw Error();
+    key = await crypto.subtle.importKey('raw', bytes(secret), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    if (!check()) return;
     peer = new RTCPeerConnection({iceServers: []});
-    peer.onconnectionstatechange = () => { if (peer.connectionState === 'failed') fail(); };
-    if (desktop) setup(peer.createDataChannel('guides'));
-    else peer.ondatachannel = e => {
-      if (channel || e.channel.label !== 'guides') return fail();
-      setup(e.channel);
+    peer.onconnectionstatechange = () => {
+      clearTimeout(disconnectTimer);
+      if (peer.connectionState === 'failed') fail();
+      if (peer.connectionState === 'disconnected') disconnectTimer = setTimeout(fail, 12000);
     };
-    socket = new WebSocket(endpoint + '/' + room + (desktop ? '/pc' : '/phone'));
-    socket.binaryType = 'arraybuffer';
-    socket.onclose = () => { if (!connected && (!received || !sent || peer.signalingState !== 'stable')) fail(); };
-    socket.onerror = fail;
-    let sent = false, received = false, started = false;
-    peer.onicecandidate = async e => {
-      if (e.candidate || stopped || sent) return;
-      sent = true;
-      try {
-        const {type,sdp} = peer.localDescription;
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const cipher = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(type)},key,enc.encode(sdp));
-        socket.send(new Blob([iv,cipher]));
-      } catch { fail(); }
-    };
-    socket.onmessage = async ({data}) => {
-      try {
-        if (desktop && data === 'ready' && !started) {
-          started = true;
-          return await peer.setLocalDescription(await peer.createOffer());
-        }
-        if (received || !(data instanceof ArrayBuffer) || data.byteLength > 32768) return fail();
-        received = true;
-        const type = desktop ? 'answer' : 'offer';
-        const bytes = await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12),additionalData:enc.encode(type)},key,data.slice(12));
-        const sdp = new TextDecoder().decode(bytes);
-        if (!/^m=application /m.test(sdp) || /^m=(?!application )/m.test(sdp)) return fail();
-        await peer.setRemoteDescription({type,sdp});
-        if (!desktop) await peer.setLocalDescription(await peer.createAnswer());
-      } catch { fail(); }
-    };
+    peer.oniceconnectionstatechange = () => { if (peer.iceConnectionState === 'failed') fail(); };
+    peer.onicegatheringstatechange = sendDescription;
+    peer.onicecandidate = event => { if (!event.candidate) sendDescription(); };
+    if (desktop) {
+      setup(peer.createDataChannel('guides', {ordered:true}));
+      popup.location.replace(service + '/pc');
+      watchdog = setInterval(() => {
+        if (popup.closed && !(sent && received)) stop('Janela de autorização fechada.');
+      }, 500);
+    } else {
+      peer.ondatachannel = ({channel: dc}) => {
+        if (!check() || channel || dc.label !== 'guides' || !dc.ordered ||
+            dc.maxRetransmits != null || dc.maxPacketLifeTime != null) return fail();
+        setup(dc);
+      };
+      socket = new WebSocket(service.replace(/^http/, 'ws') + '/phone', 'gtr.' + room);
+      socket.binaryType = 'arraybuffer';
+      socket.onclose = () => {
+        if (!connected && !(received && sent)) stop('QR expirado, já utilizado ou indisponível.');
+      };
+      socket.onerror = () => stop('Ligação indisponível. O QR pode já ter sido utilizado.');
+      socket.onmessage = event => receive(event.data);
+      negotiationTimer = setTimeout(fail, 20000);
+    }
   }
+  if (desktop) window.addEventListener('message', fromPopup);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('pageshow', check);
+  window.addEventListener('pagehide', leave);
+  window.addEventListener('offline', fail);
+  schedule();
   start().catch(fail);
   return stop;
 }

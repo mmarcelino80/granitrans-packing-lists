@@ -1,87 +1,119 @@
-import {connect,digest,limit} from './link.mjs';
-const secret = location.hash.slice(1);
-history.replaceState(null,'',location.pathname);
-const get = s=>document.querySelector(s);
-const preview=get('#preview'), capture=get('#capture'), send=get('#send'), input=get('input'), status=get('p');
-let file, timer, active=true, close;
+import {connect, readInvite} from './link.mjs';
+import {preparePhoto} from './images.mjs';
+import {sendPhoto} from './transfer.mjs';
+
+const get = s => document.querySelector(s);
+const preview = get('#preview'), capture = get('#capture'), send = get('#send');
+const input = get('input'), status = get('#status'), bar = get('progress');
+const disconnect = get('#end'), connection = get('#connection'), hint = get('#hint');
+let file, timer, active = true, sending = false, attempt = 0, retired = 0, expected;
 function clear() {
   clearTimeout(timer);
-  if (preview.src) URL.revokeObjectURL(preview.src);
+  if (preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
   preview.removeAttribute('src');
-  preview.hidden = send.hidden = true;
-  file = null;
+  preview.hidden = send.hidden = bar.hidden = true;
+  file = expected = null;
+  sending = false;
   input.value = '';
 }
 function end(message) {
   active = false;
+  const uncertain = sending || expected;
   clear();
-  status.textContent = message+' Leia um novo QR no computador.';
-  capture.hidden = get('#end').hidden = true;
+  connection.textContent = 'Desligado';
+  connection.classList.remove('online');
+  status.textContent = uncertain ? 'Envio sem confirmação. Confira a lista no computador.' : message;
+  hint.textContent = 'Para voltar a ligar, leia um novo QR no computador.';
+  capture.hidden = disconnect.hidden = true;
 }
-async function jpeg(original) {
-  if (!original.size || original.size > 32*1024*1024) throw Error();
-  preview.src = URL.createObjectURL(original);
-  await preview.decode();
-  const w = preview.naturalWidth, h = preview.naturalHeight;
-  if (!w || !h || w*h>50000000) throw Error();
-  if (original.type === 'image/jpeg' && original.size<=limit) return original;
-  const canvas = document.createElement('canvas');
-  const scale = Math.min(1,4096/Math.max(w,h));
-  canvas.width = Math.round(w*scale);
-  canvas.height = Math.round(h*scale);
-  canvas.getContext('2d').drawImage(preview,0,0,canvas.width,canvas.height);
-  const blob = await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.9));
-  if (!blob?.size || blob.size>limit) throw Error();
-  URL.revokeObjectURL(preview.src);
-  preview.src = URL.createObjectURL(blob);
-  return blob;
-}
-function ready(dc,refresh,stop) {
+
+function ready(dc, session) {
   capture.disabled = false;
-  status.textContent = 'Computador ligado. Enquadre a guia inteira.';
-  capture.onclick = ()=>input.click();
-  input.onchange = async ()=>{
+  connection.classList.add('online');
+  connection.textContent = 'Computador ligado';
+  status.textContent = 'Enquadre a guia inteira e evite reflexos.';
+  capture.onclick = () => { if (!sending && session.check()) input.click(); };
+  input.onchange = async () => {
     const original = input.files[0];
-    if (!original || !active) return;
+    if (!original || !active || sending || capture.disabled || !session.touch()) return;
+    retired = attempt;
     clear();
     capture.disabled = true;
+    status.textContent = 'A preparar a fotografia…';
     try {
-      const photo = await jpeg(original);
-      if (!active) return clear();
-      file = photo;
+      const photo = await preparePhoto(original, preview);
+      if (!session.check()) return clear();
+      file = photo.file;
       preview.hidden = send.hidden = send.disabled = false;
       capture.textContent = 'Repetir fotografia';
-      status.textContent = 'Confirme se o texto está legível.';
-    } catch {
+      send.textContent = 'Enviar para o computador';
+      status.textContent = photo.notice || 'Confirme se os códigos e as letras pequenas estão legíveis.';
+      hint.textContent = 'A fotografia só segue quando tocar em enviar.';
+    } catch (error) {
       clear();
-      if (active) status.textContent = 'Imagem incompatível ou demasiado grande. Tente outra fotografia em JPEG.';
+      if (active) {
+        status.textContent = error.message;
+        capture.textContent = 'Repetir fotografia';
+      }
     } finally { capture.disabled = false; }
   };
-  send.onclick = async ()=>{
-    if (!file || send.disabled) return;
-    capture.disabled = send.disabled = true;
+  send.onclick = async () => {
+    if (!file || sending || send.disabled || !session.touch()) return;
+    sending = capture.disabled = send.disabled = true;
+    expected = null;
     status.textContent = 'A enviar…';
-    timer = setTimeout(()=>stop('Sem confirmação. Confira a lista no computador.'),50000);
+    hint.textContent = 'Mantenha esta página aberta até receber a confirmação.';
+    bar.value = 0;
+    bar.hidden = false;
+    const until = Date.now() + 45000;
+    const valid = () => active && sending && session.check() && Date.now() < until && dc.readyState === 'open';
+    timer = setTimeout(() => session.stop(), 45000);
     try {
-      dc.send(JSON.stringify({size:file.size,hash:await digest(file)}));
-      for(let i=0;i<file.size;i+=16384) {
-        while (active && dc.bufferedAmount>262144) await new Promise(resolve=>setTimeout(resolve,15));
-        if (!active) return;
-        dc.send(await file.slice(i,i+16384).arrayBuffer());
-      }
-    } catch { stop('Envio interrompido. Confira a lista no computador.'); }
+      expected = await sendPhoto(dc, file, ++attempt, valid, value => { bar.value = value; });
+      if (!active) return;
+      clearTimeout(timer);
+      status.textContent = 'A aguardar confirmação do computador…';
+      timer = setTimeout(() => {
+        if (!session.check()) return;
+        // A lost ACK is not success. Retain the photo for explicit retry. The PC
+        // checks its digest against every attachment, also across new sessions.
+        sending = send.disabled = capture.disabled = false;
+        bar.hidden = true;
+        status.textContent = 'Sem confirmação. Confira a lista no computador.';
+        send.textContent = 'Tentar novamente';
+      }, 46000);
+    } catch { session.stop(); }
   };
-  dc.onmessage = ({data})=>{
-    if (!file || !send.disabled || !['ok','duplicate'].includes(data)) return stop();
-    refresh();
-    clear();
-    capture.disabled = false;
-    capture.textContent = 'Fotografar outra guia';
-    status.textContent = data==='ok' ? 'Guia recebida no computador.' : 'Esta fotografia já está na lista.';
+  dc.onmessage = ({data}) => {
+    if (!session.check()) return;
+    try {
+      if (typeof data !== 'string' || data.length > 200) throw Error();
+      const {id, hash, result} = JSON.parse(data);
+      if (Number.isSafeInteger(id) && id > 0 && (id < attempt || id <= retired)) return;
+      if (!file || !expected || id !== attempt || hash !== expected ||
+          !['ok','duplicate'].includes(result)) throw Error();
+      session.touch();
+      clear();
+      capture.disabled = false;
+      capture.textContent = 'Fotografar outra guia';
+      status.textContent = result === 'ok' ? 'Guia recebida no computador.' : 'Esta fotografia já está na lista.';
+      hint.textContent = 'Pode continuar sem voltar a ler o QR.';
+    } catch { session.stop('Resposta inválida. Confira os anexos no computador.'); }
   };
 }
-if (/^[a-f0-9]{64}$/.test(secret) && window.top===window.self) {
-  close = connect(secret,false,ready,end);
-  get('#end').onclick = ()=>close();
-  window.addEventListener('pagehide',()=>close());
-} else end('QR inválido.');
+
+function launch() {
+  const ticket = readInvite(location.hash.slice(1));
+  history.replaceState(null, '', location.pathname);
+  if (!ticket || window.top !== window.self) return end('QR inválido ou já utilizado.');
+  if (!window.RTCPeerConnection || !crypto.subtle) return end('Use o Safari ou Chrome atualizado em HTTPS.');
+  const stop = connect({ticket, onOpen: ready, onEnd: end});
+  disconnect.onclick = () => stop();
+}
+// A second scan can navigate the same Safari tab by fragment only. A fresh
+// document discards callbacks from the previous peer. Never replace a live link.
+window.addEventListener('hashchange', () => {
+  if (!active && readInvite(location.hash.slice(1))) location.reload();
+  else history.replaceState(null, '', location.pathname);
+});
+launch();

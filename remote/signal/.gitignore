@@ -1,0 +1,7 @@
+.generated/
+.wrangler/
+wrangler.local.*
+.dev.vars
+.dev.vars.*
+.env
+.env.*
