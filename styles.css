@@ -448,20 +448,113 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   border: none;
 }
 .file-diagnostic summary { cursor: pointer; }
+html:has(.manual-sheet[open]) { overflow: hidden; }
 .manual-sheet {
-  background: white;
+  width: 90vw;
+  height: 90dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
   border-radius: 12px;
-  border: 1px solid var(--line);
-  width: min(94vw, 600px);
-  padding: 22px;
-  color: inherit;
+  padding: 0;
+  background: var(--surface);
+  color: var(--ink);
+  overflow: hidden;
+  box-shadow: 0 16px 70px rgb(13 20 32 / 25%);
 }
-.manual-sheet::backdrop { background: rgb(26 33 40 / 40%); }
-.manual-sheet form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.manual-sheet :is(h3, p, label:has(textarea)) { grid-column: 1 / -1; margin: 0; }
-.manual-sheet :is(input, select, textarea) { width: 100%; margin-top: 5px; font-size: 15px; }
-.manual-sheet textarea { min-height: 135px; }
-.manual-sheet label { font-size: .9rem; min-width: 0; }
+.manual-sheet[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 55fr) minmax(365px, 45fr);
+}
+.manual-sheet::backdrop { background: rgb(18 24 33 / 56%); }
+.manual-sheet .sheet-view, .manual-sheet form {
+  min-width: 0;
+  min-height: 0;
+}
+.manual-sheet .sheet-view:not(.gp-view) {
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: var(--inset);
+  color: var(--muted);
+}
+.manual-sheet form {
+  --gutter: clamp(14px, 1.5vw, 26px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  border-left: 1px solid var(--line);
+}
+.manual-sheet h3 {
+  padding: 15px var(--gutter);
+  font-size: 1.1rem;
+  line-height: 22px;
+  border-bottom: 1px solid var(--line);
+}
+.manual-sheet .sheet-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto auto auto minmax(172px, 1fr);
+  gap: 16px 12px;
+  padding: 14px var(--gutter) 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.manual-sheet .helper-text { grid-column: 1 / -1; margin: 0; }
+.manual-sheet label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: .88rem;
+  font-weight: 600;
+}
+.manual-sheet :is(input, select, textarea) {
+  font-size: .94rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.manual-sheet label:has(textarea) { grid-column: 1 / -1; }
+.manual-sheet textarea {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  overscroll-behavior: contain;
+}
+.manual-sheet footer {
+  border-top: 1px solid var(--line);
+  padding: 14px var(--gutter) 18px;
+}
+.manual-sheet .sheet-subtotal {
+  display: block;
+  max-height: 12dvh;
+  overflow: auto;
+  font-size: .94rem;
+  font-weight: 650;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.manual-sheet .sheet-subtotal.is-invalid { color: var(--accent-dark); font-weight: 500; }
+.manual-sheet .sheet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+}
+@media (max-width: 1100px), (max-height: 650px) {
+  .manual-sheet { width: 97vw; height: 97dvh; }
+  .manual-sheet .sheet-fields { gap: 12px 8px; }
+  .manual-sheet footer { padding-block: 10px; }
+  .manual-sheet .sheet-actions { margin-top: 10px; }
+  .manual-sheet button:is(.primary, .outline) { font-size: .87rem; }
+}
+@media (max-width: 730px) {
+  .manual-sheet[open] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 38fr) minmax(0, 62fr);
+  }
+  .manual-sheet form { border-left: 0; }
+  .manual-sheet h3 { padding-block: 8px; }
+}
 
 .file-name {
   flex: 1;
@@ -529,6 +622,25 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   flex-wrap: wrap;
   gap: 8px;
 }
+
+#trial-permission:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+#trial-compare {
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  flex: none;
+  margin: .18em 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+#trial-save-metrics { margin-top: 8px; padding: 6px 12px; font-size: .82rem; }
 
 #analysis-timer {
   display: inline-flex;

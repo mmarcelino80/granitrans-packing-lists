@@ -108,7 +108,9 @@ test('only numeric camera durations are kept, separating reception and validatio
   const measures = () => performance.getEntriesByName('granitrans-camera', 'measure');
   let now = 100;
   t.mock.method(performance, 'now', () => now);
-  const {send, files, replies} = harness(t, {received() { now += 25; }});
+  const measured = [];
+  const {send, files, replies} = harness(t, {received() { now += 25; },
+    measure(file, timing) { measured.push({file, timing}); }});
   const frames = [];
   await sendPhoto({send: f => frames.push(f)}, png, 1, () => true, () => {}, 73);
   assert.deepEqual(header(frames[0]), {...meta, preparationMs:73});
@@ -126,6 +128,9 @@ test('only numeric camera durations are kept, separating reception and validatio
   await send(await png.arrayBuffer());
   assert.equal(replies[1].result, 'duplicate');
   assert.equal(measures().length, 1);
+  assert.equal(measured.length, 1);
+  assert.equal(measured[0].file, files[0]);
+  assert.deepEqual(measured[0].timing, {width:1, height:1, preparationMs:73, transferMs:42, validationMs:25});
   clearCameraTimings();
   assert.equal(measures().length, 0);
 });

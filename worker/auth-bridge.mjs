@@ -66,9 +66,12 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
 
     const timed = trial && event.data.desktop === true;
     const started = timed ? performance.now() : 0;
+    let responseHeadersMs;
+    const round = event.data.trialRound;
+    const trialHeaders = timed && (round === 2 || round === '2-compare') ? { 'X-Guide-Trial': String(round) } : {};
     const result = (status, body) => notify({
       type: 'granitrans:result', requestId, status, result: body,
-      ...(timed ? { bridgeMs: Math.round(performance.now() - started) } : {}),
+      ...(timed ? { bridgeMs: Math.round(performance.now() - started), responseHeadersMs } : {}),
     });
     if (Date.now() >= expiresAt) {
       result(401, { error: 'A sessão expirou. Volte a autenticar-se.' });
@@ -95,6 +98,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
           'X-Guide-Name': encodeURIComponent(file.name),
           'X-Guide-Request': requestId,
           ...(event.data.desktop === true ? { 'X-Guide-Layout': 'desktop' } : {}),
+          ...trialHeaders,
         },
         body: file,
         credentials: 'same-origin',
@@ -103,6 +107,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
         referrerPolicy: 'origin',
         signal,
       });
+      if (timed) responseHeadersMs = Math.round(performance.now() - started);
       const body = await response.json().catch(error => {
         if (timed && (signal.aborted || error?.name === 'TimeoutError')) throw error;
         return null;

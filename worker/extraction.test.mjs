@@ -615,6 +615,32 @@ test('trial desktop reduces schema and repeated row bytes and expands all fields
   t.diagnostic('UTF-8 bytes | schema '+a+' → '+b+' | instructions '+c+' → '+d+' | synthetic line '+e+' → '+f);
 });
 
+test('only the desktop trial returns numeric measurements to the observer, including on invalid output', async () => {
+  const observed = [];
+  const usage = { input_tokens:31, output_tokens:17, output_tokens_details:{reasoning_tokens:9},
+    input_tokens_details:{cached_tokens:0}, private:'private' };
+  const read = (desktop, trial, payload, counts, time) => extractDocument(image, {
+    apiKey:testSecret, desktop, trial, trialResponse:entry => observed.push(entry),
+    fetcher:async () => Response.json({
+      ...completes([{type:'output_text',text:JSON.stringify(payload)}]), usage:counts,
+    }, {headers:{'openai-processing-ms':time, 'x-request-id':'private'}}),
+  });
+  await read(true, false, desktopResult(), usage, '100');
+  await read(false, true, documentResult(), usage, '100');
+  assert.deepEqual(observed, []);
+  const doc = await read(true, true, compactResult(), usage, '12.8');
+  assert.equal(doc.usage, undefined);
+  assert.equal(observed.length, 1);
+  const {providerRoundTripMs, responseValidationMs, ...counters} = observed[0];
+  assert(providerRoundTripMs >= 0 && responseValidationMs >= 0);
+  assert.deepEqual(counters, {providerProcessingMs:13, inputTokens:31, outputTokens:17, reasoningTokens:9, cachedTokens:0});
+  await assert.rejects(read(true, true, {}, {input_tokens:'private',output_tokens:-1}, 'private'),
+    problem('invalid_extraction', 502));
+  assert.equal(observed.length, 2);
+  for (const key of Object.keys(counters)) assert.equal(observed[1][key], null);
+  assert.doesNotMatch(JSON.stringify(observed), /private/);
+});
+
 test('trial validates short keys, printed page data, totals, issues and doubtful codes before returning', async () => {
   const read = data => extractDocument(image, {apiKey:testSecret, desktop:true, trial:true, fetcher:async () => respond(data)});
   const data = compactResult();

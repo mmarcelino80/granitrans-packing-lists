@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
+import {crc32,deflateSync} from 'node:zlib';
 import {createExtractionClient} from '../../extraction-client.mjs';
 import {accessFixture, quotaBinding, syntheticResponse} from '../../worker/runtime-tests/fixtures.mjs';
 import {bundle} from './build.mjs';
@@ -103,7 +104,7 @@ async function fixture(initial = [], response) {
   };
   const dispatch = (url, opts = {}) => handle(new Request(url, {...opts, headers:{
     ...opts.headers, Origin:worker, 'Cf-Access-Jwt-Assertion':token,
-  }}), env);
+  }}), {...env,TRIAL_ROUND:'2'});
   return {login, auth, dispatch, send:await login(), calls, entries:shared.entries, rows:env.TRIAL_LIMIT.entries};
 }
 
@@ -217,6 +218,47 @@ test('a provider failure stays reserved and has no automatic or manual repeat ch
   assert.equal(calls.length,1);
 });
 
+test('second round requires the intact first ledger, a new UUID, an image and explicit consent per comparison', async () => {
+  const {send, calls, rows, entries} = await fixture();
+  const config = {TRIAL_ROUND:'2'};
+  const fresh = {'X-Guide-Trial':'2'};
+  const comparison = {'X-Guide-Trial':'2-compare'};
+  const request = {'X-Guide-Request':crypto.randomUUID()};
+  assert.equal((await send(png, comparison, config)).status,503);
+  assert.equal((await send(png, request)).status,200);
+  for (const pdf of files.slice(0,2)) assert.equal((await send(pdf)).status,200);
+  const before = structuredClone(rows.get('reserved'));
+  assert.equal((await send(png, {}, config)).status,403);
+  assert.equal((await send(png, comparison)).status,403);
+  assert.equal((await send(png, {...comparison,...request}, config)).status,409);
+  assert.equal((await send(png, fresh, config)).status,409);
+  assert.equal((await send(files[1], comparison, config)).status,415);
+  const image = i => {
+    const data = Buffer.concat([Buffer.from('IDAT'), deflateSync(Buffer.from([0,i,255]))]);
+    const size = Buffer.alloc(4), checksum = Buffer.alloc(4);
+    size.writeUInt32BE(data.length - 4);
+    checksum.writeUInt32BE(crc32(data));
+    return Buffer.concat([png.subarray(0,33),size,data,checksum,png.subarray(-12)]);
+  };
+  const header = {'Content-Type':'image/png', 'X-Guide-Name':'test.png'};
+  const notOriginal = await send(image(1), {...header,...comparison}, config);
+  assert.equal(notOriginal.status,422);
+  assert.equal((await notOriginal.json()).code,'trial_mismatch');
+  assert.equal(calls.length,3);
+  const attempts = await Promise.all(Array.from({length:5}, () => send(png, comparison, config)));
+  assert.deepEqual(attempts.map(r => r.status).sort(),[200,409,409,409,409]);
+  const others = await Promise.all([1,2,3,4].map(i => send(image(i), {...header,...fresh}, config)));
+  assert.deepEqual(others.map(r => r.status).sort(),[200,200,429,429]);
+  assert.deepEqual(rows.get('reserved'),before);
+  assert.equal(rows.get('reserved-v040-round-2').length,3);
+  assert.equal(calls.length,6);
+  assert.equal(entries.get('daily').total,6);
+  entries.clear();
+  assert.equal((await send(png, comparison, config)).status,409);
+  assert.equal((await send(image(7), {...header,...fresh}, config)).status,429);
+  assert.equal(entries.size,0);
+});
+
 test('compiled trial, popup and app negotiate 90/105/110 seconds and relay a timeout without another reservation', async t => {
   const webTimers = [];
   const timeouts = [];
@@ -226,7 +268,8 @@ test('compiled trial, popup and app negotiate 90/105/110 seconds and relay a tim
     // No real wait. The provider stub observes the same reason as expiry.
     return ms === 90_000 ? AbortSignal.abort(new DOMException('Expired','TimeoutError')) : createTimeout(ms);
   });
-  const {dispatch, calls, entries} = await fixture([], init => init.signal.throwIfAborted());
+  const {dispatch, calls, entries, rows} = await fixture([], init => init.signal.throwIfAborted());
+  rows.set('reserved', ['1','2','3'].map(d => ({file:d.repeat(64), attempt:d.repeat(64)})));
   const page = Object.assign(new EventTarget(), {
     crypto, setInterval, clearInterval, clearTimeout,
     setTimeout(cb, ms) { webTimers.push(ms); return setTimeout(cb, ms); },
@@ -254,7 +297,7 @@ test('compiled trial, popup and app negotiate 90/105/110 seconds and relay a tim
     return popup;
   };
   const client = createExtractionClient(worker,page);
-  const login = client.login({desktop:true});
+  const login = client.login({desktop:true,trialRound:2});
   await opened;
   const handle = await login;
   const request = client.extract(new File([png],'test.png',{type:'image/png'}),handle,crypto.randomUUID());

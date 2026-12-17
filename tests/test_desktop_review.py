@@ -108,7 +108,10 @@ class DesktopReviewTests(unittest.TestCase):
         self.page.get_by_label(re.compile("Destino ·")).select_option("Paris")
         expect(self.page.locator("h3")).to_have_text("PACKING LIST - Descarga em Coimbra")
         expect(self.editor).to_have_value(re.compile(r"De BRAGA[\s\S]+Para Paris:"))
-        self.page.get_by_label(re.compile("Código do catálogo")).select_option("000013")
+        code = self.page.get_by_label(re.compile("Código do catálogo"))
+        if not code.is_visible():
+            self.page.locator(".guide-numbers summary").click()
+        code.select_option("000013")
         self.assertNotIn("000013", self.editor.input_value())
         expect(self.approve).to_be_enabled()
         self.approve.click()
@@ -135,6 +138,24 @@ class DesktopReviewTests(unittest.TestCase):
         expect(self.approve).to_be_disabled()
         expect(other).to_be_enabled()
 
+    def test_totals_follow_approved_text_and_reject_unsafe_edits(self):
+        self.page.evaluate("start(2, false)")
+        self.send(0, "Areia Exemplo", quantity="15")
+        self.send(1, "Névoa Exemplo", quantity="7", origin="Negrais")
+        summary = self.page.locator(".load-summary")
+        expect(summary).to_have_text("2 guias · 2 folhas · 22 chapas")
+        original = self.editor.input_value()
+        self.approve.click()
+        self.editor.fill(original.replace("15 ch", "17 ch") + "\n2 paletes")
+        expect(summary).to_have_text("2 guias · 2 folhas · 24 chapas · 2 paletes")
+        expect(self.page.get_by_role("button", name="Descarregar PDF", exact=True)).to_be_disabled()
+        self.editor.fill(original + "\nTOTAL DA CARGA — 22 chapas")
+        expect(self.approve).to_be_disabled()
+        expect(summary).to_contain_text("Totais por confirmar")
+        self.editor.fill(original.replace("15 ch", "15 kg"))
+        expect(summary).to_contain_text("7 chapas · 15 kg")
+        expect(self.approve).to_be_enabled()
+
     def test_return_to_desktop_refreshes_counts_without_losing_edits(self):
         self.page.evaluate("start(1, false)")
         self.send(0, "Areia Exemplo", quantity="5")
@@ -153,7 +174,8 @@ class DesktopReviewTests(unittest.TestCase):
         self.page.get_by_role("button", name="Associar e ordenar folhas").click()
         self.page.get_by_label("Total de folhas").fill("1")
         self.page.get_by_role("button", name="Aplicar").click()
-        self.editor.first.fill(self.editor.first.input_value() + "\nConferido manualmente")
+        # A note belongs to its movement. A separate unparseable line now blocks approval.
+        self.editor.first.fill(self.editor.first.input_value().rstrip() + " (Conferido manualmente)")
         self.approve.first.click()
         self.approve.click()
         expect(self.page.get_by_role("button", name="Aprovado", exact=True)).to_have_count(2)

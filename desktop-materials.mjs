@@ -4,7 +4,14 @@ import { canonicalLogisticsUnit, translateLogisticsText, translateLogisticsUnit 
 const clean = (value) => String(value ?? '').normalize('NFC').trim().replace(/\s+/gu, ' ');
 const key = (value) => clean(value).toLocaleLowerCase('pt-PT');
 const stopKey = (value) => key(value).normalize('NFD').replace(/\p{M}/gu, '');
-const measurementKey = (value) => key(value).replace(/(\d)\s+(mm|cm)\b/gu, '$1$2');
+// Fold layout and accents, not opaque identifiers. Decimal separators,
+// hyphens inside model names, brackets and leading zeroes remain significant.
+export function designationKey(value) {
+  return stopKey(value).replace(/(\d)\s+(mm|cm)\b/gu, '$1$2')
+    .replace(/[()]|[,.;:](?=\s|$)|(?<!\S)[–—-](?!\S)|[–—](?=\s*\d+\s*faces?\b)/gu, ' ')
+    .replace(/(\d)\s*[–—-]?\s*faces?\b/gu, '$1 faces').trim().replace(/\s+/gu, ' ');
+}
+
 const escape = (value) => value.replace(/[.*+?^{}()|[\]\\$]/gu, '\\$&');
 const unitOf = (unit) => canonicalLogisticsUnit(clean(unit)
   .replace(/^(?:\?+|\[?unidade por confirmar\]?|n\/a|—|-)$/iu, '').replace(/\.$/u, '')
@@ -12,7 +19,25 @@ const unitOf = (unit) => canonicalLogisticsUnit(clean(unit)
   .replace(/^pecas?$/iu, 'peça').replace(/^chs$/iu, 'ch').replace(/^m\s*\^?[²2]$/iu, 'm²'));
 const amount = (quantity) => materialTotals([{ unit: 'un', quantity }])[0]?.quantity;
 // Article names sometimes put the material between the unit and its role.
-const namedBacking = /^(?:de\s+)?[\p{L}\d-]+\s+de\s+encostos?\b/iu;
+const namedBacking = /^(?:de\s+)?([\p{L}\d-]+\s+de\s+encostos?)\b/iu;
+const family = /^(?:granito|m[aá]rmore|quartzo?|quartzito|cer[aâ]mica|calc[aá]rio|porcel[aâ]nico|ard[oó]sia|travertino|neolith|texta|compac)\s+(.+)$/iu;
+
+export function withoutMaterialFamily(name) {
+  const match = family.exec(name);
+  // A number or a finish alone does not establish a commercial identity.
+  if (!match || !/\d/u.test(match[1])) return;
+  const model = match[1].replace(/\d+(?:mm|cm)\b/giu, '').replace(/\b(?:de|mm|cm|faces?|encostos?|polid[oa]|acetinad[oa]|escovad[oa]|flamejad[oa]|bujardad[oa]|amaciad[oa]|brut[oa]|mate|matte|silk|couro|pele)\b/giu, '');
+  if (/\p{L}{2,}/u.test(model)) return match[1];
+}
+
+function slabName(name) {
+  if (/^(?:de\s+)?encostos?\b/iu.test(name)) return name.replace(/^(?:de\s+)?encostos?\b/iu, 'ENCOSTO');
+  const backing = namedBacking.exec(name);
+  if (backing) return backing[1].toUpperCase() + name.slice(backing[0].length);
+  // Do not strip the first word of an arbitrary brand such as "De …".
+  const rest = name.replace(/^de\s+/iu, '');
+  return family.test(rest) ? rest : name;
+}
 const slabCount = /(?<![\p{L}\d.,])(\d+(?:[,.]\d+)?)\s*ch(?:s|apas?)?\b\.?/giu;
 const unitPrefix = /^(?:(\d+(?:[.,]\d+)?)\s*)?(ch(?:s|apas?)?|pal(?:etes?)?|par(?:es)?(?=\s+de\s+cavaletes?)|cavaletes?|caixas?|pe[çc]as?|ladrilhos?|placas?|un(?:idades?|d)?|ud|metros? (?:quadrados?|cúbicos?|linear(?:es)?)|m[23²³l]?|kg|quilogramas?)(?=\.?\s|$|:)\.?\s*:?\s*/iu;
 const area = /(?:(?<!\p{L})(?:área|quant(?:idade)?|qtd)\.?\s*[:=]?\s*)?(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(?:m\s*\^?[²2]|metros? quadrados?)(?![\p{L}\d])/giu;
@@ -28,11 +53,12 @@ const normalized = Symbol('desktopMaterial');
 export function desktopArticleDescription(value, row) {
   const text = clean(value);
   const prefix = unitPrefix.exec(text);
-  if (!prefix) return text;
+  if (!prefix) return !row || row.unit === 'Chapa' ? slabName(text) : text;
   if (prefix[1]) return '';
-  const name = text.slice(prefix[0].length);
-  if (!row) return name;
   const unit = unitOf(prefix[2]);
+  const body = text.slice(prefix[0].length);
+  const name = unit === 'Chapa' ? slabName(body) : body;
+  if (!row) return name;
   if (unit === row.unit) return name || (row.unitOnly ? unit : '');
   // An area sale can explicitly name the tile without counting tiles.
   return row.unit === 'm²' && row.namedUnit === unit ? text : '';
@@ -94,6 +120,7 @@ const role = /(?<![\p{L}\d_])(?:stock|encomenda|comm?ande|pedido)(?![\p{L}\d_])/
 const treatment = /(?<![\p{L}\d_])(?:escovar\s+antes?\s+de\s+enviar|para\s+(?:reparar|resinar|polir|escovar|amaciar)|riscad[ao]s?|partid[ao]s?|escovar|fran[çc]a)(?![\p{L}\d_])/giu;
 const unclear = /\?|ileg[íi]vel|incomplet[oa]|por confirmar|em falta|desconhecid[oa]/iu;
 const clientField = /(?<![\p{L}\d_])cliente?\b(\s+final\b)?\s*[:=]?\s*([^;|()\n]*?)(?=;|\||\)|$|\s+cliente?\b)/giu;
+export const articleNotes = /\s+\(((?:stock|encomenda|comm?ande|pedido|cliente?|obs|para|escovar|riscada|partida)\b[^()]*)\)\s*$/iu;
 const obsLabel = /\bobs(?:erva(?:[cç][aã]o|[cç][oõ]es))?\.?\s*[:=]\s*/iu;
 
 function annotations(row, description, notes) {
@@ -120,7 +147,8 @@ function annotations(row, description, notes) {
   }
   function note(value) {
     const text = tidy(value).replace(/^\(([^()]*)\)$/u, '$1').trim();
-    if (!text || key(text) === key(row.destination) || clients.has(key(text)) || amount(text) === row.quantity) return;
+    if (!text || key(text) === key(row.destination) || clients.has(key(text))
+      || (!classification.has('ENCOMENDA') && amount(text) === row.quantity)) return;
     const label = /^encosto$/iu.test(text) ? 'ENCOSTO' : /^fran[çc]a$/iu.test(text) ? 'FRANÇA' : text;
     observations.set(key(label), label);
   }
@@ -144,6 +172,13 @@ function annotations(row, description, notes) {
       customer(name, Boolean(final));
       return ';';
     });
+  }
+  // The editable text can be transcribed back with our parenthesised
+  // annotations. Keep order numbers in notes, never in the article identity.
+  const tail = articleNotes.exec(description);
+  if (tail && ![row.commercialName, row.reference].some((value) => key(value).includes(key(tail[0])))) {
+    notes = [notes, tail[1]].filter(Boolean).join('; ');
+    description = description.slice(0, tail.index);
   }
   const [article, ...extra] = description.replace(/\(([^()]*)\)/gu, (match, text) =>
     obsLabel.test(text) ? text : match).split(obsLabel);
@@ -239,6 +274,7 @@ export function normalizeDesktopMaterial(source) {
     commercialName = commercialName.slice(prefix[0].length);
   }
   const material = annotations({ ...row, commercialName }, description, notes);
+  if (unit === 'Chapa') material.description = slabName(material.description);
   const unitOnly = !material.description && equipment.has(unit) && row.namedUnit === unit;
   if (unitOnly) material.description = unit;
   const reference = clean(row.reference).replace(lot, ' ').trim();
@@ -269,7 +305,7 @@ function formatLine(row, language) {
   const displayedUnit = unit === 'Chapa' ? 'ch'
     : unit === 'par' ? ({ pt: ['par', 'pares'], es: ['par', 'pares'], 'pt-fr': ['paire', 'paires'] })[language][quantity === '1' ? 0 : 1]
     : translateLogisticsUnit(sourceUnit, quantity, language) || '[Unidade por confirmar]';
-  const backingLabel = ({ pt: 'de encosto', es: 'de copete', 'pt-fr': 'de crédence' })[language];
+  const backingLabel = ({ pt: 'ENCOSTO', es: 'COPETE', 'pt-fr': 'CRÉDENCE' })[language];
   const designation = backing && !namedBacking.test(description)
     ? [backingLabel, translate(description.replace(/^(?:de\s+)?encostos?\b\s*/iu, ''))].filter(Boolean).join(' ')
     : translate(description);
@@ -291,13 +327,25 @@ export function desktopMaterials(rows, language = 'pt') {
   const groups = new Map();
   for (const source of rows) {
     const row = normalizeDesktopMaterial(source);
+    const product = designationKey(row.description);
+    const verified = row.catalogMatch === 'matched' || row.catalogMatch === 'corrected';
+    // Separately extracted attributes may repeat the official name. Suppress
+    // them in the key only after catalogue validation, never when in doubt.
+    const extra = [row.commercialName, row.thickness, row.finish, row.reference].map((value) => {
+      const field = designationKey(value);
+      return verified && (' ' + product + ' ').includes(' ' + field + ' ') ? '' : field;
+    });
     const identity = [
-      row.loadingWarehouse, row.unloadingWarehouse, row.destination, row.unit, measurementKey(row.description), measurementKey(row.commercialName),
-      measurementKey(row.thickness), row.finish, row.reference, row.unloadingLocation,
-    ].map(key);
+      ...[row.loadingWarehouse, row.unloadingWarehouse, row.destination, row.unit, row.unloadingLocation].map(key),
+      product, ...extra,
+      // Different opaque codes are compatible only when the catalogue has
+      // confirmed the very same complete official commercial designation.
+      verified ? 'catalog:' + key(row.description) : row.articleCode ? 'code:' + row.articleCode : '',
+    ];
     const uncertain = row.quantity === '?' || !row.unit || !row.description || row.issues.length
+      || (!verified && row.codeSuggestions?.length)
       || identity.some((value) => value.includes('por confirmar')) || row.labels.some((value) => value.startsWith('['));
-    const id = uncertain ? Symbol() : JSON.stringify([identity, row.backing, row.labels.map(key), row.details.map(key).sort()]);
+    const id = uncertain ? Symbol() : JSON.stringify([identity, row.backing, row.labels.map(key), row.details.map(key)]);
     if (!groups.has(id)) groups.set(id, { row, sources: [], amounts: [] });
     groups.get(id).amounts.push(row);
     groups.get(id).sources.push(source);

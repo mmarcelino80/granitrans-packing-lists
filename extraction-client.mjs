@@ -11,7 +11,7 @@ const RETRYABLE_STATUS = new Map([
 // Keep diagnostics independent of the guide, result body, request ID, URL,
 // cookie and credentials. Only allowlisted codes and numeric timings escape.
 const errorCodes = new Set([
-  'duplicate_request', 'trial_limit', 'trial_unavailable', 'ambiguous_request',
+  'duplicate_request', 'trial_limit', 'trial_unavailable', 'trial_mismatch', 'ambiguous_request',
   'extraction_rejected', 'extraction_busy', 'invalid_extraction', 'extraction_refused',
   'extraction_timeout', 'extraction_transport', 'extraction_token_limit', 'extraction_incomplete',
   'bridge_timeout', 'bridge_transport', 'invalid_image', 'image_too_large', 'document_too_large',
@@ -19,10 +19,10 @@ const errorCodes = new Set([
   'unreadable_pdf', 'empty_pdf', 'too_many_pages', 'invalid_name', 'invalid_request_id',
 ]);
 const stages = new Set(['auth', 'read', 'quota', 'prepare', 'upstream']);
-const milliseconds = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+const counter = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
 const http = n => Number.isSafeInteger(n) && n >= 100 && n <= 599 ? n : null;
 
-function diagnostics(start, {status, result, bridgeMs} = {}, localCode) {
+function diagnostics(start, {status, result, bridgeMs, responseHeadersMs} = {}, localCode, trial = false) {
   const timing = result?.trialMetrics;
   const success = localCode === 'completed';
   const stage = stages.has(timing?.phase) ? timing.phase : null;
@@ -40,10 +40,18 @@ function diagnostics(start, {status, result, bridgeMs} = {}, localCode) {
   return {
     code, phase, attempt, status: http(status), providerStatus: http(timing?.providerStatus),
     durationMs: Math.max(0, Math.round(performance.now() - start)),
-    bridgeMs: milliseconds(bridgeMs), workerMs: milliseconds(timing?.workerMs),
-    authMs: milliseconds(timing?.authMs), readMs: milliseconds(timing?.readMs),
-    quotaMs: milliseconds(timing?.quotaMs), prepareMs: milliseconds(timing?.prepareMs),
-    upstreamMs: milliseconds(result?.trialUpstreamMs),
+    bridgeMs: counter(bridgeMs), workerMs: counter(timing?.workerMs),
+    authMs: counter(timing?.authMs), readMs: counter(timing?.readMs),
+    quotaMs: counter(timing?.quotaMs), prepareMs: counter(timing?.prepareMs),
+    upstreamMs: counter(result?.trialUpstreamMs),
+    ...(trial ? {
+      responseHeadersMs: counter(responseHeadersMs), receiveMs: counter(timing?.receiveMs),
+      providerRoundTripMs: counter(timing?.providerRoundTripMs),
+      providerProcessingMs: counter(timing?.providerProcessingMs),
+      responseValidationMs: counter(timing?.responseValidationMs),
+      inputTokens: counter(timing?.inputTokens), outputTokens: counter(timing?.outputTokens),
+      reasoningTokens: counter(timing?.reasoningTokens), cachedTokens: counter(timing?.cachedTokens),
+    } : {}),
   };
 }
 
@@ -94,8 +102,9 @@ export function createExtractionClient(workerUrl, page = window) {
     else if (bridge.expiresAt) desktopStatus(bridge, 'granitrans:incomplete');
   }
 
-  function begin(bridge, desktop) {
+  function begin(bridge, desktop, trialRound) {
     bridge.desktop = desktop;
+    bridge.trialRound = bridge.trial && desktop && (trialRound === 2 || trialRound === '2-compare') ? trialRound : null;
     if (desktop && bridge.confirmed) desktopStatus(bridge, 'granitrans:confirmed');
     return bridge.handle;
   }
@@ -155,8 +164,8 @@ export function createExtractionClient(workerUrl, page = window) {
     });
   }
 
-  function login({ desktop = false } = {}) {
-    if (active(session)) return Promise.resolve(begin(session, desktop));
+  function login({ desktop = false, trialRound } = {}) {
+    if (active(session)) return Promise.resolve(begin(session, desktop, trialRound));
     if (signingIn) return signingIn;
     if (session) retire(session);
 
@@ -189,7 +198,7 @@ export function createExtractionClient(workerUrl, page = window) {
       bridge.trial = trial === true;
       bridge.confirmed = true;
       session = bridge;
-      return begin(bridge, desktop);
+      return begin(bridge, desktop, trialRound);
     }).catch((error) => {
       retire(bridge);
       if (desktop) error.diagnostic ??= diagnostics(start, {}, 'authentication');
@@ -203,7 +212,7 @@ export function createExtractionClient(workerUrl, page = window) {
     const bridge = session;
     const trial = bridge?.desktop && bridge.trial;
     function failure(error, code, reply) {
-      error.diagnostic = diagnostics(start, reply, code);
+      error.diagnostic = diagnostics(start, reply, code, trial);
       if (trial && error.diagnostic.attempt === 'reserved') error.alreadyAccepted = true;
       onDiagnostic?.(error.diagnostic);
       return error;
@@ -227,6 +236,7 @@ export function createExtractionClient(workerUrl, page = window) {
         send: () => bridge.popup.postMessage({
           type: 'granitrans:extract', nonce: bridge.nonce, requestId, file,
           ...(bridge.desktop ? { desktop: true } : {}),
+          ...(bridge.trialRound ? { trialRound: bridge.trialRound } : {}),
         }, url.origin),
       });
     } catch (error) {
@@ -245,7 +255,7 @@ export function createExtractionClient(workerUrl, page = window) {
       if (Number.isSafeInteger(result.trialUpstreamMs) && result.trialUpstreamMs >= 0) {
         onUpstreamTime?.(result.trialUpstreamMs);
       }
-      onDiagnostic?.(diagnostics(start, reply, 'completed'));
+      onDiagnostic?.(diagnostics(start, reply, 'completed', trial));
       return document;
     }
 

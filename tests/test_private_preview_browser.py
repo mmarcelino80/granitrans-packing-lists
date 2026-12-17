@@ -292,7 +292,11 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         editor = first.locator("textarea")
         expect(editor).to_have_attribute("spellcheck", "false")
         initial_height = editor.bounding_box()["height"]
-        approved_line = "Conferência — ação | ¡Atención! Envío | Œuvre\u202f: déjà."
+        editor.fill(editor.input_value() + "\n85 ? conferir")
+        expect(approve).to_be_disabled()
+        expect(first.locator(".load-summary")).to_contain_text("Totais por confirmar")
+        editor.fill(editor.input_value().split("\n85 ? conferir")[0])
+        approved_line = "1 ch Conferência — ação | ¡Atención! Envío | Œuvre\u202f: déjà."
         editor.fill(editor.input_value() + "\n".join(["", *[approved_line] * 85]))
         self.assertGreater(editor.bounding_box()["height"], initial_height)
         expect(download).to_be_disabled()

@@ -31,12 +31,15 @@ function button(name, label, title = label) {
   </button>`;
 }
 
-function createDialog() {
-  const dialog = document.createElement('dialog');
-  dialog.id = 'guide-preview';
-  dialog.setAttribute('aria-label', 'Pré-visualização da guia');
+// The manual transcription embeds this viewer in its own modal. It is
+// pinned to one original and exposes page controls, never file actions.
+function createViewer(host) {
+  const panel = host ?? document.createElement('dialog');
+  panel.classList.add('gp-view');
+  if (!host) panel.id = 'guide-preview';
+  panel.setAttribute('aria-label', 'Pré-visualização da guia');
   // Only constants go into the markup. Filenames are assigned as text below.
-  dialog.innerHTML = `
+  panel.innerHTML = `
     <div class="gp-tools">
       <div class="gp-group" role="group" aria-label="Guias">
         ${button('prev', 'Guia anterior', 'Guia anterior (←)')}
@@ -65,29 +68,38 @@ function createDialog() {
       </div>
     </div>
     <div class="gp-stage"><p class="gp-status" role="status"></p></div>`;
-  document.body.append(dialog);
-  return dialog;
+  if (!host) document.body.append(panel);
+  return panel;
 }
 
 const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
 const pdfScale = 96 / 72; // CSS pixels per PDF point at 100%.
 
-export function createGuidePreview({files, remove, canRemove}) {
-  const dialog = createDialog();
-  const element = name => dialog.querySelector('.gp-' + name);
+export function mountSheetPreview(host, file) {
+  const viewer = createGuidePreview({ files: () => [file], canRemove: () => false, host });
+  viewer.open(file);
+  return viewer.close;
+}
+
+export function createGuidePreview({files, remove, canRemove, host}) {
+  const panel = createViewer(host);
+  const element = name => panel.querySelector('.gp-' + name);
   const stage = element('stage');
-  const buttons = Object.fromEntries([...dialog.querySelectorAll('button')].map(b => [b.dataset.gp, b]));
-  buttons.close.autofocus = true;
+  const buttons = Object.fromEntries([...panel.querySelectorAll('button')].map(b => [b.dataset.gp, b]));
+  if (host) {
+    // Mouse actions must leave the typing caret and selection intact.
+    panel.addEventListener('mousedown', event => event.preventDefault());
+  } else buttons.close.autofocus = true;
   let current, view, opener, drag;
 
   // Edge drops focus to the body when the selected button becomes disabled
   // at a navigation or zoom limit. Keep the opposite shortcut available.
   function retainFocus() {
-    if (dialog.open && document.activeElement === document.body) dialog.focus({preventScroll: true});
+    if (panel.open && document.activeElement === document.body) panel.focus({preventScroll: true});
   }
 
   function status(state, message = '') {
-    dialog.dataset.state = state;
+    panel.dataset.state = state;
     element('status').textContent = message;
     for (const control of element('zoom').querySelectorAll('button')) control.disabled = state !== 'ready';
     retainFocus();
@@ -130,10 +142,14 @@ export function createGuidePreview({files, remove, canRemove}) {
     const index = current.index;
     releaseFile();
     observer.disconnect();
-    dialog.close();
+    if (host) {
+      panel.replaceChildren();
+      return;
+    }
+    panel.close();
     element('name').textContent = element('name').title = '';
     element('status').textContent = '';
-    delete dialog.dataset.state;
+    delete panel.dataset.state;
     const list = document.getElementById('file-list');
     const fallback = list?.children[index] ?? list?.lastElementChild;
     const target = opener?.isConnected ? opener : fallback?.querySelector('button') ?? document.getElementById('guides');
@@ -314,7 +330,7 @@ export function createGuidePreview({files, remove, canRemove}) {
   function open(file, from) {
     if (!files().includes(file)) return;
     opener = from;
-    if (!dialog.open) dialog.showModal();
+    if (!host && !panel.open) panel.showModal();
     observer.observe(stage);
     select(file);
   }
@@ -358,12 +374,15 @@ export function createGuidePreview({files, remove, canRemove}) {
     },
   };
   for (const [name, button] of Object.entries(buttons)) button.onclick = actions[name];
-  dialog.oncancel = event => {
-    event.preventDefault();
-    close();
-  };
-  dialog.onclose = () => { if (!dialog.open) close(); };
-  dialog.onkeydown = event => {
+  if (!host) {
+    panel.oncancel = event => {
+      event.preventDefault();
+      close();
+    };
+    panel.onclose = () => { if (!panel.open) close(); };
+    window.addEventListener('pagehide', close);
+  }
+  panel.onkeydown = event => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     const action = {
       ArrowLeft: 'prev', ArrowRight: 'next', PageUp: 'prev-page', PageDown: 'next-page',
@@ -377,7 +396,7 @@ export function createGuidePreview({files, remove, canRemove}) {
 
   stage.addEventListener('wheel', event => {
     event.preventDefault();
-    if (!event.deltaY || dialog.dataset.state !== 'ready') return;
+    if (!event.deltaY || panel.dataset.state !== 'ready') return;
     const rect = stage.getBoundingClientRect();
     zoomBy(event.deltaY < 0 ? 1.2 : 1 / 1.2,
       event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
@@ -398,6 +417,5 @@ export function createGuidePreview({files, remove, canRemove}) {
     if (event.pointerId === drag?.id) endDrag();
   };
   const observer = new ResizeObserver(layout);
-  window.addEventListener('pagehide', close);
   return {open, sync, close};
 }

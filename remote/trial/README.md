@@ -36,9 +36,17 @@ Abrir o ficheiro por escolha explícita numa origem dedicada ou numa aplicação
 - Associar `TRIAL_LIMIT` à classe local `TrialLimit` com migração SQLite em `new_sqlite_classes`. O limite de três reservas aplica-se à totalidade do ensaio, mesmo após recarregar a aplicação ou mudar de dia. Conservar o namespace e a instância durante todo o ensaio.
 - Associar `USAGE_QUOTA` à classe externa `QuotaCounter` com `script_name` do serviço de leitura da Granitrans. Os valores `QUOTA_PER_USER_DAILY` e `QUOTA_GLOBAL_DAILY` são as cadeias `25` e `50`. As tentativas aceites usam a quota diária UTC comum. Não criar uma segunda quota diária nem migrar ou publicar o serviço de produção.
 
+## Segundo ensaio com autorização separada
+
+O primeiro ensaio utilizou o registo original de três reservas. A segunda autorização requer a variável de ensaio `TRIAL_ROUND` com valor `2`, os três registos anteriores íntegros no mesmo objeto e um novo identificador por tentativa. A origem de produção não usa esta configuração. Não substituir nem migrar os contadores. A versão anterior do Worker continua limitada pelas reservas originais se for necessário reverter a publicação.
+
+Por omissão, só são aceites fotografias novas. Para comparar, selecionar os JPEG originais, marcar a autorização explícita de nova análise paga e clicar em **Analisar guias**. O Worker compara as impressões digitais calculadas a partir dos bytes recebidos com o registo inicial. O modo de comparação recusa fotografias novas. Uma sessão antiga sem identificação de ensaio é recusada. Os dois modos partilham as mesmas três vagas adicionais, inclusive em pedidos simultâneos ou após mudança de dia. Uma fotografia só pode ocupar uma vaga por ensaio. Uma repetição de identificador em qualquer dos ensaios é recusada. Uma falha após a reserva não devolve a vaga. Não existe repetição automática.
+
+Após o lote, **Guardar medições do ensaio** cria um JSON local limitado a posições, estados e números. A preparação e a transferência no telefone só existem para a Câmara Remota. A duração de envio é uma estimativa com trânsito e leitura. A primeira apresentação é aproximada por dois ciclos de desenho. O processamento interno e os contadores de tokens ficam vazios quando indisponíveis. O diagnóstico permanece na memória desta página até ser descarregado ou a janela ser fechada.
+
 ## Reservas, precisão e remoção
 
-O contador do ensaio reserva atomicamente uma vaga por conteúdo e por identificador de tentativa. Guarda no máximo três pares de impressões digitais, sem ficheiros, nomes ou emails. Um reenvio dos mesmos bytes com outro nome ou uma tentativa com o mesmo identificador não volta a consumir a quota diária. Duas fotografias diferentes da mesma folha podem ter bytes diferentes e contar como duas guias.
+O contador do ensaio reserva atomicamente uma vaga por conteúdo e por identificador de tentativa. Guarda no máximo três pares de impressões digitais por ensaio, sem ficheiros, nomes ou emails. Um reenvio dos mesmos bytes no mesmo ensaio com outro nome ou uma tentativa com o mesmo identificador não volta a consumir a quota diária. Duas fotografias diferentes da mesma folha podem ter bytes diferentes e contar como duas guias.
 
 A reserva do ensaio precede a reserva diária. Os contadores são distintos e não partilham uma transação. Por precaução, uma recusa da quota diária ou falha posterior pode ocupar uma das três vagas. Uma resposta em falta não autoriza repetição automática. Uma tentativa já reservada, incluindo uma leitura interrompida com faturação desconhecida, deve ser conferida manualmente. A mudança de versão mantém o nome do Worker, o namespace, a migração existente, os segredos e ambos os contadores.
 

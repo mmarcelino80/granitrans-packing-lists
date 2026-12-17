@@ -151,6 +151,7 @@ export async function validatePhoto(file) {
   try {
     dimensions(bitmap.width, bitmap.height, delivery);
     if (bitmap.width * bitmap.height !== info.width * info.height) invalid();
+    return { width: bitmap.width, height: bitmap.height };
   } finally {
     bitmap.close();
   }

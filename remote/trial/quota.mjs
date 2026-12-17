@@ -5,6 +5,7 @@ export * from '../../worker/security.mjs';
 export const permit = Symbol('per-request trial permit');
 const ledger = 'trial-v040';
 const key = 'reserved';
+const secondKey = 'reserved-v040-round-2';
 const digest = /^[a-f0-9]{64}$/u;
 const fingerprint = async value => {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -29,14 +30,33 @@ export class TrialLimit {
     }
     const entry = await request.json().catch(() => null);
     if (!valid(entry)) return new Response(null, {status:400});
-    const {file, attempt} = entry;
+    const {file, attempt, round, compare} = entry;
+    if (!['1','2'].includes(round) || typeof compare !== 'boolean' || (round === '1' && compare)) {
+      return new Response(null, {status:400});
+    }
     const status = await this.storage.transaction(async tx => {
       const current = await tx.get(key);
-      const rows = current === undefined ? [] : current;
-      if (!Array.isArray(rows) || !rows.every(valid)) return 503;
+      const next = await tx.get(secondKey);
+      const first = current === undefined ? [] : current;
+      const second = next === undefined ? [] : next;
+      for (const list of [first, second]) {
+        if (!Array.isArray(list) || list.length > 3 || !list.every(valid)
+          || new Set(list.map(r => r.file)).size !== list.length
+          || new Set(list.map(r => r.attempt)).size !== list.length) return 503;
+      }
+      if (round === '1' && second.length) return 503;
+      if (round === '2') {
+        // Never bootstrap a new ledger or accept an old attempt under a
+        // new filename. Comparison is a separate, explicit grant per file.
+        if (first.length !== 3) return 503;
+        if (first.some(row => row.attempt === attempt)) return 409;
+        const original = first.some(row => row.file === file);
+        if (compare !== original) return original ? 409 : 422;
+      }
+      const rows = round === '2' ? second : first;
       if (rows.some(row => row.file === file || row.attempt === attempt)) return 409;
       if (rows.length >= 3) return 429;
-      await tx.put(key, [...rows, {file, attempt}]);
+      await tx.put(round === '2' ? secondKey : key, [...rows, {file, attempt}]);
       return 204;
     });
     return new Response(null, {status});
@@ -59,6 +79,7 @@ export async function reserveQuota(env, email, ids) {
     const reply = await trial.fetch('https://trial.internal/reserve', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({
+        round:ticket.round, compare:ticket.compare,
         file:await fingerprint('file:' + ids.documentId),
         attempt:await fingerprint('attempt:' + ids.requestId),
       }),
@@ -69,6 +90,9 @@ export async function reserveQuota(env, email, ids) {
   }
   if (status === 409) {
     throw new SecurityError(409, 'Esta guia ou tentativa já foi reservada no ensaio. Confira-a manualmente.', {code:'duplicate_request'});
+  }
+  if (status === 422) {
+    throw new SecurityError(422, 'Esta fotografia não pertence ao primeiro ensaio. A comparação exige os ficheiros originais.', {code:'trial_mismatch'});
   }
   if (status === 429) {
     throw new SecurityError(429, 'Foi atingido o limite de três guias deste ensaio.', {code:'trial_limit'});

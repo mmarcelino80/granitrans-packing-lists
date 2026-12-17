@@ -71,6 +71,32 @@ async function login(client, window, options) {
   return { popup, handle: await pending };
 }
 
+test('only an authenticated trial desktop can request the second round and receive token counts', async () => {
+  for (const [desktop, trial] of [[true, true], [false, true], [true, false]]) {
+    const window = fakeWindow();
+    const client = createExtractionClient(origin, window.page);
+    for (const trialRound of ['2-compare', 2, 'invalid', undefined]) {
+      const logged = client.login({ desktop, trialRound });
+      const popup = window.popups[0];
+      if (trialRound === '2-compare') window.confirm(popup, { trial });
+      const handle = await logged;
+      let diagnostics;
+      const read = client.extract(guide, handle, attempt, null, value => { diagnostics = value; });
+      const expected = desktop && trial && [2, '2-compare'].includes(trialRound) ? trialRound : undefined;
+      assert.equal(popup.messages.at(-1).data.trialRound, expected);
+      window.result(popup, 200, { documents:[document], trialMetrics: {
+        inputTokens:13, outputTokens:'private', reasoningTokens:-1, cachedTokens:0, request:'private',
+      } });
+      assert.deepEqual(await read, document);
+      assert.equal(diagnostics.inputTokens, desktop && trial ? 13 : undefined);
+      assert.equal(diagnostics.cachedTokens, desktop && trial ? 0 : undefined);
+      assert.equal(diagnostics.outputTokens, desktop && trial ? null : undefined);
+      assert.equal(diagnostics.reasoningTokens, desktop && trial ? null : undefined);
+      assert.doesNotMatch(JSON.stringify(diagnostics), /private/);
+    }
+  }
+});
+
 test('desktop closes the verified popup only after receiving the final guide', async () => {
   const window = fakeWindow();
   const client = createExtractionClient(origin, window.page);

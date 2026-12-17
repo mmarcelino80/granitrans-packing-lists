@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { indexCatalogNames, matchCatalogArticle } from './catalog-match.mjs';
+import { indexCatalogNames, matchCatalogArticle, normalizeEditedArticle } from './catalog-match.mjs';
 import { desktopReviewIssue, organizeGuides } from './logistics.mjs';
 import { syntheticGuide } from './tests/fixtures/desktop-v032.mjs';
 
@@ -232,4 +232,131 @@ test('same-name suggestions never choose automatically or overrule a conflicting
     assert.equal(row.codeSuggestions, undefined);
     assert.equal(row.articleCode, null);
   }
+});
+
+const demoLine = (description, extra={}) => ({ quantity:'1', unit:'ch', description, issues:[], ...extra });
+
+test('same official product across several sheets, inputs and duplicate files retains full provenance', () => {
+  const name = 'GRANITO SERRA DE TESTE polida 006 (2 FACES)';
+  const entries = new Map([['D-004', 'Chapa ' + name], ['D-005', 'Chapa ' + name.replace('FACES','faces')]]);
+  const automatic = demoLine('Chapa ' + name, { articleCode:'D-004', commercialName:'SERRA DE TESTE',
+    reference:'006', finish:'polida', notes:'STOCK' });
+  const handwritten = demoLine('Serra de Teste POLIDA, 006 — 2 faces (STOCK)', { quantity:'2', unit:'CHS' });
+  const line = (n, quantity) => demoLine('DEMO ' + n, { quantity:String(quantity), client:'T' + n, notes:'ENCOMENDA' });
+  const photo = (n, lines) => ({
+    ...guide(lines), id:'photo-' + n, name:'photo-' + n + '.jpeg', loadingDate:'2026-01-03',
+    manual:n === 2, manualConfirmed:n === 2, loadingWarehouse:n === 3 ? 'Negrais' : 'Logística',
+    unloadingWarehouse:'Mealhada', guideNumber:n === 3 ? 'FIC/007' : 'FIC/003',
+    pages:[{ page:1, printedPage:n === 3 ? 1 : n, printedPageCount:n === 3 ? 1 : 2, lines, totals:[], issues:[] }],
+  });
+  const first = photo(1, [line(1,12), line(2,10), line(3,7), line(4,4), automatic]);
+  const second = photo(2, [handwritten, line(5,9), line(6,7), line(7,6), line(8,4), line(9,3),
+    demoLine('de DEMO de Encosto 003', {quantity:'2'})]);
+  const third = photo(3, [line(1,1), line(2,1), line(3,3), line(4,5)]);
+  const docs = [second, first, third, structuredClone(second)];
+  const snapshot = structuredClone(docs);
+  const {results:[result]} = organizeGuides(docs, {catalog:indexCatalogNames(entries)});
+  assert.deepEqual(docs, snapshot);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.unloading, 'Coimbra');
+  assert.equal(result.rows.length, 16);
+  assert.equal(result.materials.length, 15);
+  assert.deepEqual(result.sheets.map(s => s.pageCount), [1,1,1]);
+  assert.deepEqual(result.origins.map(s => s.guideNumbers), [['FIC/003'],['FIC/007']]);
+  const sum = rows => rows.reduce((a,b) => a + Number(b.quantity), 0);
+  assert.equal(sum(result.materials), 77);
+  assert.deepEqual(result.origins.map(origin => sum(result.materials.filter(r => r.loadingLabel === origin.name))), [67,10]);
+  assert.deepEqual(result.sheets.map(s => sum(result.rows.filter(r => r.guideId === s.id))), [34,33,10]);
+  assert.equal(result.materials[10].line, '2 ch DEMO DE ENCOSTO 003');
+  const pair = result.materials[4];
+  assert.equal(pair.line, '3 ch ' + name + ' (STOCK)');
+  assert.deepEqual(pair.sources.map(s => [s.guideId,s.guideNumber,s.fileName,s.printedPage,s.lineNumber,s.quantity,s.manual]), [
+    ['photo-1','FIC/003','photo-1.jpeg',1,5,'1',false], ['photo-2','FIC/003','photo-2.jpeg',2,1,'2',true],
+  ]);
+  assert.equal(pair.sources[0].original, automatic);
+  assert.equal(pair.sources[1].original, handwritten);
+  assert.equal(pair.sources[1].articleCode, undefined);
+  assert.equal(pair.sources[1].catalogCode, undefined);
+  assert.deepEqual(pair.sources[1].codeSuggestions, ['D-004','D-005']);
+});
+
+test('indexed family inference requires a complete compatible model and discriminating reference', () => {
+  for (const family of ['GRANITO','MÁRMORE','QUARTZ','Neolith','TEXTA']) {
+    const official = family + ' FICTÍCIO polida 004';
+    const catalog = new Map([['A-00','Chapa de ' + official]]);
+    const [material] = organize([demoLine('  Ficticio  POLIDA, 004'), demoLine(official)], catalog).materials;
+    assert.equal(material.quantity,'2');
+    assert.equal(material.description,official);
+    assert.equal(material.sources[0].catalogCode, 'A-00');
+    assert.equal(material.sources[0].articleCode, undefined);
+    for (const value of ['FICTÍCIO polida 003','polida 004','Ficticio polida','FICTICIO escovada 004',
+      'FICTÍCIO polida 004 (2 FACES)', 'FICTICIO polida 004,1']) {
+      const row = organize([demoLine(value)], catalog).rows[0];
+      assert.equal(row.description,value);
+      assert.equal(row.catalogMatch,undefined);
+    }
+  }
+});
+
+test('shared shorthand for distinct materials stays unresolved unless a compatible code is selected', () => {
+  const name = 'Exemplo polida 003';
+  const entries = new Map([['X','Chapa GRANITO ' + name], ['Y','Chapa MÁRMORE '+name], ['Z','Caixa '+name]]);
+  const doc = guide([demoLine(name),demoLine(name,{articleCode:'X'}),demoLine(name,{articleCode:'Y'})]);
+  const result = organizeGuides([doc], {catalog:entries}).results[0];
+  assert.equal(result.materials.length,3);
+  assert.equal(result.rows[0].description,name);
+  assert.deepEqual(result.rows[0].codeSuggestions,['X','Y']);
+  assert.equal(organize([demoLine(name),demoLine(name)],entries).materials.length,2);
+  assert.equal(result.rows[0].articleCode,undefined);
+  const overrides = new Map([[doc.id,{articleCodes:{'1:1':'Y'}}]]);
+  const next = organizeGuides([doc], {catalog:entries,overrides}).results[0];
+  assert.equal(next.materials.length,2);
+  assert.equal(next.materials[0].quantity,'2');
+  assert.equal(next.materials[0].description,'MÁRMORE ' + name);
+  assert.equal(next.rows[0].articleCode,'Y');
+  assert.equal(doc.pages[0].lines[0].articleCode,undefined);
+});
+
+test('a folded product cannot bridge differing finishes, faces, references, orders, clients or repairs', () => {
+  const name = 'DEMO polida 003';
+  const variants = [name, 'DEMO polida 002','DEMO polida 004','DEMO escovada 003', name+' (2 FACES)',name+' (1 FACE)',
+    'DEMO polida 003,1', 'DEMO polida 003-1'];
+  const catalog = new Map(variants.map((v,i) => ['A-'+i, 'Chapa GRANITO '+v]));
+  const rows = [...variants.map(v => demoLine(v)), ...['(cliente 01; ENCOMENDA 007)','(cliente 01; ENCOMENDA 008)',
+    '(cliente 02; ENCOMENDA 007)','(PARA REPARAR)','(RISCADA)'].map(t => demoLine(name+' '+t)),
+    demoLine(name,{articleCode:'A-1'}),demoLine(name,{articleCode:'A-0',finish:'bruta'}),
+    demoLine(name,{thickness:'7mm'}),demoLine(name,{reference:'998'})];
+  const result = organize(rows, catalog);
+  assert.equal(result.materials.length,rows.length);
+  assert.equal(result.rows.filter(r => r.catalogMatch === 'conflict').length,2);
+  assert.match(result.materials[8].line,/cliente 01; ENCOMENDA; 007/);
+});
+
+test('normalizing an edited article changes only a certain commercial name, never the entered comments', () => {
+  const name = 'GRANITO DEMO polida 003 (2 FACES)';
+  const entries = new Map([['01','Chapa ' + name]]);
+  const raw = 'Demo Polida 003—2 faces';
+  const apply = description => normalizeEditedArticle(demoLine(description), entries);
+  for (const suffix of ['', ' (STOCK)', ' (cliente ABC; ENCOMENDA 001; NÃO EMPILHAR)']) {
+    assert.equal(apply(raw+suffix), name+suffix);
+  }
+  assert.equal(apply('Chapa de DEMO de Encosto 003'), 'DEMO DE ENCOSTO 003');
+  for (const other of [raw + ' não enviar', raw+' (nota livre)', 'DEMO Polida 003', 'DEMO polida 003 (1 FACE)',
+    'DEMO polida 003 (2 FACES) ESCOVAR', 'DEMO polida 003 (2 FACES) 5,0 m²', '3 CHAPAS '+raw]) {
+    assert.equal(apply(other),other);
+  }
+  entries.set('02','Chapa MÁRMORE DEMO polida 003 (2 FACES)');
+  indexCatalogNames(entries);
+  assert.equal(apply(raw),raw);
+});
+
+test('a short model after Chapa de requires catalogue support and cannot erase a legitimate De', () => {
+  const name = 'Luz polida 002';
+  const entries = new Map([['A', 'Chapa GRANITO '+name]]);
+  const row = demoLine('Chapa De '+name);
+  assert.equal(organize([row],entries).rows[0].description, 'GRANITO '+name);
+  assert.equal(organize([{...row,commercialName:'De Luz'}],entries).rows[0].description, 'De '+name);
+  const two = new Map([...entries,['B', 'Chapa De '+name]]);
+  assert.equal(organize([row],two).rows[0].description, 'De '+name);
+  assert.equal(organize([demoLine('De '+name)],entries).rows[0].description, 'De '+name);
 });

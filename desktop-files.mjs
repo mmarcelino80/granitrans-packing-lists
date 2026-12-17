@@ -1,5 +1,7 @@
 import { DESKTOP_WAREHOUSE_NAMES } from './worker/warehouses.mjs';
 import { validGuideNumber } from './logistics.mjs';
+import { summarizeMovements } from './desktop-totals.mjs';
+import { normalizeDesktopMaterial } from './desktop-materials.mjs';
 
 const label = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 const average = values => (values.reduce((s, n) => s + n, 0) / values.length / 1000).toFixed(1).replace('.', ',');
@@ -47,10 +49,16 @@ function manualSheet(file, draft, confirm) {
   const dialog = node('dialog', 'manual-sheet');
   dialog.id = 'manual-sheet';
   dialog.setAttribute('aria-labelledby', 'sheet-title');
+  const viewer = node('section', 'sheet-view', 'A abrir o original…');
   const form = node('form');
-  const title = node('h3', '', 'Conferir ' + file.name);
+  const title = node('h3', '', 'Conferir transcrição');
   title.id = 'sheet-title';
-  form.append(title, node('p', 'helper-text', 'Transcrição manual por confirmar. Confira a fotografia e as outras folhas da guia.'));
+  const fields = node('div', 'sheet-fields');
+  const footer = node('footer');
+  const subtotal = node('output', 'sheet-subtotal');
+  const actions = node('div', 'sheet-actions');
+  form.append(title, fields, footer);
+  fields.append(node('p', 'helper-text', 'Confirme os dados da guia e os movimentos de todas as páginas do ficheiro.'));
   function field(key, label, type, placeholder) {
     const wrap = node('label', '', label);
     const el = node(type === 'select' || type === 'textarea' ? type : 'input');
@@ -66,33 +74,80 @@ function manualSheet(file, draft, confirm) {
     el.autocomplete = 'off';
     el.required = true;
     el.value = draft[key] ?? '';
-    el.oninput = () => { draft[key] = el.value; el.setCustomValidity(''); };
+    el.oninput = () => el.setCustomValidity('');
     wrap.append(el);
-    form.append(wrap);
+    fields.append(wrap);
     return el;
   }
-  field('loadingWarehouse', 'Carga', 'select');
-  field('unloadingWarehouse', 'Descarga', 'select');
-  const number = field('guideNumber', 'Guia oficial', 'text');
+  field('loadingWarehouse', 'Armazém de carga', 'select').autofocus = true;
+  field('unloadingWarehouse', 'Armazém de descarga', 'select');
+  const number = field('guideNumber', 'Número oficial da guia', 'text');
   field('loadingDate', 'Data de carregamento', 'date');
   const materials = field('text', 'Materiais · uma linha por movimento', 'textarea', '2 ch Granito polido 002');
   const submit = node('button', 'primary', 'Confirmar transcrição manual');
   submit.type = 'submit';
-  form.append(button('secondary', 'Voltar', () => dialog.close()), submit);
+  actions.append(button('outline', 'Voltar', back), submit);
+  footer.append(subtotal, actions);
+
+  const read = () => Object.fromEntries(new FormData(form));
+  const original = read();
+  const dirty = () => Object.entries(read()).some(([key, value]) => value !== original[key]);
+  function back() {
+    if (!dirty() || window.confirm('Descartar as alterações feitas nesta transcrição?')) dialog.close();
+  }
+  dialog.oncancel = event => {
+    event.preventDefault();
+    back();
+  };
+  function protect(event) {
+    if (dialog.open && dirty()) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  }
+
+  function updateSubtotal() {
+    const lines = manualLines(materials.value);
+    // Match the physical unit used by the final list (e.g. "un Ladrilho").
+    // Keep the raw description to detect two movements entered on one line.
+    const total = lines && summarizeMovements(lines.map(line => {
+      const { quantity, unit } = normalizeDesktopMaterial(line);
+      return { quantity, unit, description: line.description };
+    }));
+    const invalid = materials.value.length > 0 && !total;
+    subtotal.classList.toggle('is-invalid', invalid);
+    subtotal.textContent = total ? 'Subtotal do ficheiro — ' + total : invalid
+      ? 'Confira a quantidade, a unidade e o material de cada linha. Exemplo — 2 ch Granito polido.'
+      : 'O subtotal aparece ao introduzir materiais.';
+    materials.setCustomValidity(invalid ? subtotal.textContent : '');
+    return total ? lines : null;
+  }
+  materials.addEventListener('input', updateSubtotal);
+  updateSubtotal();
   form.onsubmit = event => {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    const lines = manualLines(data.text);
+    const data = read();
+    const lines = updateSubtotal();
     if (!validGuideNumber(data.guideNumber.trim())) number.setCustomValidity('Confirme o número da guia.');
-    if (!lines) materials.setCustomValidity('Indique quantidade, unidade e material em cada linha. Exemplo — 2 ch Granito polido.');
-    if (!form.reportValidity()) return;
+    if (!form.reportValidity() || !lines) return;
     confirm({ ...data, guideNumber: data.guideNumber.trim() }, lines);
     dialog.close();
   };
-  dialog.addEventListener('close', () => dialog.remove(), {once:true});
-  dialog.append(form);
+  let releaseViewer;
+  dialog.addEventListener('close', () => {
+    window.removeEventListener('beforeunload', protect);
+    releaseViewer?.();
+    dialog.remove();
+  }, {once:true});
+  dialog.append(viewer, form);
   document.body.append(dialog);
   dialog.showModal();
+  window.addEventListener('beforeunload', protect);
+  import('./guide-preview.mjs').then(({ mountSheetPreview }) => {
+    if (dialog.open) releaseViewer = mountSheetPreview(viewer, file);
+  }).catch(() => {
+    viewer.textContent = 'Não foi possível abrir o visualizador local. Confira o ficheiro original antes de confirmar.';
+  });
 }
 
 // File objects, rather than request completion order, identify UI entries.

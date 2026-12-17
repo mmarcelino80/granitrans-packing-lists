@@ -152,6 +152,10 @@ const units = [
 
 const sourceUnit = new Map(units.flatMap((forms) => [forms[0], forms[1], ...forms.slice(6)]
   .map((value) => [value.toLowerCase(), forms])));
+
+// The desktop editor can contain any of the three printed languages.
+// Keep this independent from sourceUnit so mobile input retains its semantics.
+export const desktopUnitForms = units.map(forms => [...forms]);
 const terms = new Map(entries.map(([pt, ...labels]) => [pt, labels]));
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 const boundary = (pattern) => `(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;

@@ -42,6 +42,8 @@ APP_FILES = {
     "manifest-mobile.webmanifest": "application/manifest+json",
     "pwa-manifest.js": SCRIPT,
     "desktop-materials.mjs": SCRIPT,
+    "desktop-totals.mjs": SCRIPT,
+    "trial-metrics.mjs": SCRIPT,
     "desktop-destinations.mjs": SCRIPT,
     "desktop-files.mjs": SCRIPT,
     "article-catalog.mjs": SCRIPT,

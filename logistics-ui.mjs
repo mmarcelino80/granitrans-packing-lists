@@ -3,6 +3,8 @@ import {
   documentLanguage, organizeGuides, validGuideNumber,
 } from './logistics.mjs';
 import { DESKTOP_WAREHOUSE_NAMES, warehouse } from './worker/warehouses.mjs';
+import { loadSummary, readLoad, normalizeChanges } from './desktop-totals.mjs';
+import { normalizeEditedArticle } from './catalog-match.mjs';
 
 export const small = matchMedia(document.documentElement.classList.contains('desktop-pwa')
   ? 'not all' : '(max-width: 860px)');
@@ -45,9 +47,9 @@ function reviewChoices(result, sources, overrides, details, busy, apply) {
     const { id, name } = sheet;
     const original = sources.get(id);
     const values = overrides.get(id) ?? {};
-    function show(label, placeholder, options, value, update) {
+    function show(label, placeholder, options, value, update, optional = false) {
       const field = choices((sheet.unloadingWarehouse ? name + ' · ' : '') + label, placeholder, options, value, busy, update);
-      (value ? details : fields).append(field);
+      (value || optional ? details : fields).append(field);
     }
     for (const [key, title] of [['loadingWarehouse', 'Carga'], ['unloadingWarehouse', 'Descarga']]) {
       if (sheet[key] && !values[key]) continue;
@@ -69,10 +71,11 @@ function reviewChoices(result, sources, overrides, details, busy, apply) {
       if (!codes?.length) continue;
       const selected = codes.includes(values.articleCodes?.[location]) ? values.articleCodes[location] : undefined;
       const key = JSON.stringify([row.description, row.reference, row.thickness, row.finish, codes, selected]);
-      if (!suggestions.has(key)) suggestions.set(key, { description: row.description, codes, selected, lines: [] });
+      if (!suggestions.has(key)) suggestions.set(key, { description: row.description, codes, selected, lines: [], optional:true });
+      if (row.catalogMatch !== 'matched') suggestions.get(key).optional = false;
       suggestions.get(key).lines.push(location);
     }
-    for (const { description, codes, selected, lines } of suggestions.values()) {
+    for (const { description, codes, selected, lines, optional } of suggestions.values()) {
       const count = lines.length > 1 ? ' · ' + lines.length + ' linhas' : '';
       const label = 'Código do catálogo · ' + description + count;
       const prompt = codes.length === 1 ? 'Confirmar ' + codes[0] + '?' : 'Escolher código';
@@ -80,7 +83,7 @@ function reviewChoices(result, sources, overrides, details, busy, apply) {
         const articleCodes = { ...values.articleCodes };
         for (const line of lines) articleCodes[line] = value || undefined;
         apply(id, { articleCodes });
-      });
+      }, optional);
     }
   }
   return fields;
@@ -208,6 +211,7 @@ function guideEditor(result, sources, corrections, draft, output, changed, busy,
   }
   function issue() {
     const headers = draft.text.match(/^De .+$/gimu) ?? [];
+    if (headers.length !== origins.size) return 'Confirme as origens das guias. Mantenha uma linha por origem.';
     for (const [index, group] of [...origins.values()].entries()) {
       if (group.some((row) => !validGuideNumber(numberOf(row)))) {
         return 'Complete o número de cada ficheiro em «Conferir números das guias».';
@@ -246,7 +250,7 @@ export function createLogisticsUI(container, context, onReviewChange = () => {})
 
   function render(phases, renumbered) {
     const measure = Boolean(phases);
-    const { route, date, desktopDate, guides, busy, catalog } = context();
+    const { route, date, desktopDate, guides, busy, catalog, fingerprint } = context();
     for (const file of files.keys()) if (!guides.includes(file)) files.delete(file);
     const mobile = small.matches;
     const received = mobile ? [...files.values()] : guides.map((file) => files.get(file)).filter(Boolean);
@@ -268,6 +272,9 @@ export function createLogisticsUI(container, context, onReviewChange = () => {})
     const updates = [];
     const updateButtons = () => updates.forEach((update) => update());
     const pending = guides.some((file) => !files.has(file));
+    const unprocessed = mobile ? [] : [...new Map(guides.filter(file => !files.has(file))
+      .map(file => [fingerprint?.(file) ?? file, file])).entries()]
+      .filter(([id]) => !unique.has(id)).map(([,file]) => file);
     const safetyLock = busy || pending || blocked.length > 0;
     states.clear();
     function apply(id, patch) {
@@ -342,6 +349,11 @@ export function createLogisticsUI(container, context, onReviewChange = () => {})
       const card = make('article', '');
       card.className = 'logistics-document';
       card.append(make('h3', title));
+      const summary = make('p', '');
+      if (!mobile) {
+        summary.className = 'load-summary helper-text';
+        card.append(summary);
+      }
       if (!mobile && result.sheets.length > 1) {
         const related = new Map();
         for (const sheet of result.sheets) {
@@ -412,6 +424,15 @@ export function createLogisticsUI(container, context, onReviewChange = () => {})
           draft.edited = true;
           changed();
         });
+        output.addEventListener('blur', () => {
+          if (!draft.edited || draft.approved || draft.stale || output.readOnly) return;
+          const normalized = normalizeChanges(output.value, text, (row, language) =>
+            normalizeEditedArticle(row, catalog, language));
+          if (normalized !== draft.text) {
+            output.value = draft.text = normalized;
+            changed();
+          }
+        });
         output.readOnly = busy || !result.sheets.every(sheet => sheet.unloadingWarehouse);
         const onNumber = (id, input) => {
           // A number can associate or separate pages and change the sequence or
@@ -437,6 +458,11 @@ export function createLogisticsUI(container, context, onReviewChange = () => {})
         const unresolved = mobile ? /(?:^\? |Destino por confirmar|\[Descrição por confirmar\])/mu.test(draft.text)
           : guideReview.issue();
         if (!mobile) {
+          const load = readLoad(draft.text);
+          summary.textContent = loadSummary(result.sheets, unprocessed, load, {
+            stale:draft.stale, incomplete:result.incomplete, unassigned:results.length > 1,
+          });
+          summary.title = 'Ficheiros distintos nesta descarga · ' + result.sheets.length;
           issue.textContent = result.incomplete ? '' : unresolved;
           issue.hidden = !issue.textContent;
           for (const sheet of result.sheets) {

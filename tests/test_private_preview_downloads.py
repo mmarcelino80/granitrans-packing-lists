@@ -196,7 +196,9 @@ class PreviewDownloadTests(unittest.TestCase):
                     self.skipTest("A conferência do texto do PDF requer pdftotext (Poppler).")
                 printed = run(["pdftotext", "-raw", str(path), "-"],
                               capture_output=True, check=True, encoding="utf-8").stdout
-                self.assertEqual(printed.split(), (card.locator("h3").inner_text() + "\n" + text).split())
+                approved = re.sub(r"^De .+$", r"\g<0> 16 ch", text, flags=re.M)
+                expected = card.locator("h3").inner_text() + "\n" + approved + "\nTOTAL DA CARGA — 16 chapas"
+                self.assertEqual(printed.split(), expected.split())
                 self.assertNotRegex(printed, r"\d+,\d s\b|Tempo total|Média de|s/guia")
             context.close()
             browser.close()

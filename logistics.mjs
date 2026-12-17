@@ -1,4 +1,5 @@
 import { buildPackingList, materialTotals } from './packing-list.mjs';
+import { readLoad } from './desktop-totals.mjs';
 import { prepareReview, reviewTotals } from './review.mjs';
 import { canonicalLogisticsUnit, translateLogisticsText, translateLogisticsUnit } from './logistics-terms.mjs';
 import { desktopMaterials, desktopTotalsWarnings, normalizeDesktopMaterial } from './desktop-materials.mjs';
@@ -114,7 +115,7 @@ export function desktopReviewIssue(text, originCount) {
       return 'Confirme o número da guia junto de cada armazém de carga.';
     }
   }
-  return '';
+  return readLoad(text).issue;
 }
 
 // Only these two physical discharges share a file. Their drafts stay separate.
@@ -254,6 +255,7 @@ function normalizeGuide(guide, unloading, catalog, phases, original, override) {
         if (phases) phases.catalogMs += performance.now() - start;
         const row = normalizeDesktopMaterial(matched);
         return { ...row, original: original.pages[pageIndex].lines[index], lineNumber: index + 1,
+          fileName: original.name, printedPage: sheetIndex(original.pages[pageIndex].printedPage),
           manual: Boolean(original.manual), unloadingWarehouse: unloading.id };
       }),
     })),
@@ -443,7 +445,7 @@ export function organizeGuides(documents, {
       if (!loadingWarehouse || !count || pendingManual) group.incomplete = true;
       group.documents.push({ guide, sheet: {
         id: guide.id, name: guide.name, guideNumber, loadingWarehouse, unloadingWarehouse: unload,
-        sheetNumber: sheetIndex(guide.pages[0]?.printedPage),
+        pageCount: guide.pages.length, sheetNumber: sheetIndex(guide.pages[0]?.printedPage),
         sheetCount: guide.pages.map((page) => sheetIndex(page.printedPageCount)).find(Boolean) ?? null,
         needsReview: !unload || warnings.length > previousWarnings, manual: Boolean(guide.manual),
       } });

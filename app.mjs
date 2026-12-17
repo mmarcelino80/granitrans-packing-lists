@@ -47,6 +47,9 @@ let desktopFiles;
 // This opt-in view exists only in the isolated trial. Nothing opened here
 // may be passed to the extraction bridge, even after a viewport change.
 const reviewing = Boolean(extractionConfig.cameraTrial && location.hash === '#conferencia');
+const secureTrial = Boolean(extractionConfig.cameraTrial && extractionConfig.analysisEnabled
+  && location.protocol === 'https:' && !reviewing);
+let trial;
 let catalog;
 let camera, openingCamera, receivingPhoto = false;
 let guidePreview;
@@ -73,6 +76,7 @@ function removeGuide(file) {
   if (desktopFiles?.get(file)?.phase === 'failed' &&
     !window.confirm('Excluir ' + file.name + ' da Packing List? Os materiais desta folha ficarão de fora.')) return;
   state.guides.splice(index, 1);
+  trial?.reset();
   renderGuides();
   logistics?.render();
   if (!document.querySelector('dialog[open]')) {
@@ -247,6 +251,7 @@ function renderGuides() {
 function attachGuides(files) {
   if (reviewing) return;
   const { accepted, errors } = collectGuides(files);
+  if (accepted.length) trial?.reset();
   state.guides.push(...accepted);
   setMessage(ui['file-error'], errors.join('\n'));
   renderGuides();
@@ -529,6 +534,7 @@ ui['clear-demo'].addEventListener('click', () => {
 });
 
 function resetShipment(date) {
+  trial?.reset();
   ++previewRequest;
   guidePreview?.close();
   closeCamera(true);
@@ -729,16 +735,24 @@ async function analyze(event, retryFiles) {
     || (state.review && !state.failedAnalysis) || !state.guides.length) return;
   const desktop = Boolean(logistics) && !small.matches;
   if (retryFiles && (!desktop || !event.isTrusted || !retryFiles.every(f => desktopFiles.get(f)?.retryable))) return;
-  const files = retryFiles ?? state.guides.filter(file =>
-    !['failed', 'manual'].includes(desktopFiles?.get(file)?.phase));
+  const files = retryFiles ?? state.guides.filter(file => {
+    const entry = desktopFiles?.get(file);
+    return !['failed', 'manual'].includes(entry?.phase)
+      || (secureTrial && entry.phase === 'failed' && entry.retryable);
+  });
   if (!files.length) {
     setMessage(ui['analysis-status'], 'Confira os ficheiros com falha. Não foi feito outro pedido.');
     return;
   }
   if (extractionConfig.cameraTrial) {
     if (!event.isTrusted || !extractionConfig.analysisEnabled || small.matches) return;
+    if (secureTrial && (!trial || !desktop || retryFiles || event.currentTarget !== ui['analyze-guides'])) return;
     if (files.length > 3) {
       setMessage(ui['analysis-status'], 'O ensaio permite até três guias. Retire os anexos a mais antes de analisar.');
+      return;
+    }
+    if (secureTrial && files.some(file => !/^image\/(?:jpe?g|png)$/u.test(file.type))) {
+      setMessage(ui['analysis-status'], 'Este ensaio só aceita fotografias JPEG ou PNG. Retire os restantes anexos.');
       return;
     }
   }
@@ -750,6 +764,7 @@ async function analyze(event, retryFiles) {
   state.analyzing = true;
   state.failedAnalysis = false;
   const stopTimer = desktop && startAnalysisTimer(started);
+  const { trialRound, timing } = trial?.begin(files, started) ?? {};
   const selected = (file) => state.guides.includes(file);
   const counts = { completed: 0, failed: 0, reused: 0, durations: [],
     photos: files.every(file => file.type.startsWith('image/')) };
@@ -757,6 +772,7 @@ async function analyze(event, retryFiles) {
   const upstreamMs = [];
   const phases = { preparationMs: 0, catalogMs: 0, groupingMs: 0, displayMs: 0 };
   let loginMs = 0;
+  let refreshMs = 0;
   let token;
   let status = '';
   try {
@@ -769,14 +785,15 @@ async function analyze(event, retryFiles) {
     setMessage(ui['analysis-status'], 'A analisar as guias selecionadas…');
     const loginStart = performance.now();
     try {
-      token = await extractionClient.login({ desktop });
+      token = await extractionClient.login({ desktop, trialRound });
     } finally {
       loginMs = performance.now() - loginStart;
     }
     if (desktop) {
       const start = performance.now();
       await catalog?.refresh();
-      phases.catalogMs += performance.now() - start;
+      refreshMs = performance.now() - start;
+      phases.catalogMs += refreshMs;
     }
     const ready = new Map();
     const preparing = performance.now();
@@ -790,7 +807,10 @@ async function analyze(event, retryFiles) {
       if (!selected(file)) continue;
       let id;
       try {
+        if (timing) await timing.validate(file);
+        const hashing = timing && performance.now();
         id = await fileId(file);
+        timing?.prepare(file, performance.now() - hashing, groups.has(id));
         // No attachment captured before authentication is sent once it has been removed.
         if (!selected(file)) continue;
         if (state.importedGuides.has(id) || existing.has(id)) {
@@ -801,6 +821,7 @@ async function analyze(event, retryFiles) {
         else groups.set(id, []);
         groups.get(id).push(file);
       } catch (error) {
+        timing?.failed(file);
         failures.set(file, { files: [file], message: error.message });
         if (desktop) desktopFiles.put([file], { phase:'failed', message:error.message,
           diagnostic:{code:'invalid_image',phase:'read',attempt:'not_sent'} });
@@ -844,11 +865,13 @@ async function analyze(event, retryFiles) {
           }
           state.guideAttempts.set(id, attempt);
           const sent = performance.now();
+          timing?.sent();
           try {
             document = await extractionClient.extract(file, token, attempt.id, ms => { upstreamMs[index] = ms; },
               diagnostic => { if (entry) entry.diagnostic = diagnostic; });
           } finally {
             timings[index] = Math.round(performance.now() - sent);
+            timing?.received(file, timings[index], entry?.diagnostic);
           }
           if (document?.id !== id) throw new Error('A resposta não corresponde à guia selecionada.');
           state.completedGuides.set(id, document);
@@ -857,9 +880,10 @@ async function analyze(event, retryFiles) {
           if (logistics) state.guideAttempts.set(id, { completedAt: Date.now() });
           else state.guideAttempts.delete(id);
         }
-        ready.set(id, { document, files: copies });
+        ready.set(id, { document, files: copies, ...(timing && {file}) });
         if (entry) entry.phase = document.manual ? 'manual' : 'completed';
       } catch (error) {
+        timing?.failed(file);
         const attempt = state.guideAttempts.get(id);
         if (entry) {
           const diagnostic = error.diagnostic ?? attempt?.diagnostic ?? { code:'unavailable', phase:'guard', attempt:'blocked' };
@@ -887,8 +911,14 @@ async function analyze(event, retryFiles) {
           const result = ready.get(id);
           // A presentation error must not turn a paid, cached extraction into a failed request.
           if (result) {
-            try { logistics.receive([result], phases); }
+            const before = timing && { ...phases };
+            let rendered = false;
+            try {
+              logistics.receive([result], phases);
+              rendered = true;
+            }
             catch { status = 'Leitura guardada. Não foi possível preparar a apresentação.'; }
+            timing?.presented(result.file, result.document, reused.has(id), before, phases, rendered && result.files.some(selected));
           }
           renderGuides();
         }
@@ -958,6 +988,7 @@ async function analyze(event, retryFiles) {
           counts.reused++;
           continue;
         }
+        timing?.failed(copies[0]);
         const previous = state.guideAttempts.get(id);
         desktopFiles.put(copies, {id, phase:'failed', message:previous?.unavailable ?? status,
           retryable:Boolean(id && !previous?.unavailable && !previous?.completedAt),
@@ -979,6 +1010,7 @@ async function analyze(event, retryFiles) {
     } finally {
       if (desktop) {
         const total = stopTimer();
+        if (timing) trial.done(timing.finish(total, loginMs, refreshMs), trialRound);
         counts.official = desktopFiles.official();
         status = files.some(selected) ? batchSummary(counts, status) : 'Análise cancelada. As guias foram removidas.';
         // Numeric diagnostics only, in memory for this page. No content or identifiers.
@@ -1087,9 +1119,12 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   ui.preview.replaceWith(container);
   logistics = createLogisticsUI(container, () => ({
     route: state.route, guides: state.guides, date: ui.date.value, desktopDate, busy: state.analyzing,
-    catalog: catalog?.articles,
+    catalog: catalog?.articles, fingerprint:file => desktopFiles?.get(file)?.id,
   }), renderGuides);
-  desktopFiles = createDesktopFiles({state, logistics, retry:analyze, redraw:renderGuides, reviewing});
+  // A retry that never left this browser still requires the main analysis
+  // button and a fresh choice of trial round, never an inline retry action.
+  desktopFiles = createDesktopFiles({state, logistics, retry:analyze, redraw:renderGuides,
+    reviewing: reviewing || secureTrial});
   const cameraButton = ui['remote-camera'];
   cameraButton.hidden = small.matches;
   small.addEventListener('change', () => {
@@ -1118,6 +1153,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
       if (openingCamera !== popup || popup.closed) return;
       camera ??= install({
         button: cameraButton, small, files: () => state.guides,
+        measure: trial?.camera,
         attach: file => attachGuides([file]), busy: () => state.analyzing || state.demo,
         pending(value) { receivingPhoto = value; analysisControls(); },
       });
@@ -1141,6 +1177,12 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
       ? 'Ensaio · Até três guias. Só «Analisar guias» envia os anexos para leitura. O catálogo fica neste computador.'
       : 'Ensaio · Câmara, pré-visualização e catálogo local disponíveis. Análise desativada.';
     if (reviewing) prepareTrialReview();
+    if (secureTrial) {
+      const { trialControls } = await import('./trial-metrics.mjs');
+      const note = ui['guides-processing-note'];
+      trial = trialControls(note, ui['analysis-status'], small);
+      note.textContent = 'Sem esta autorização, só são aceites fotografias novas. Até três fotografias JPEG ou PNG. Só «Analisar guias» envia os anexos. O catálogo fica neste computador.';
+    }
   }
 }
 

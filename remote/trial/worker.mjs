@@ -32,6 +32,15 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
     }
     const url = new URL(request.url);
     const extraction = url.pathname === '/extract';
+    const round = env.TRIAL_ROUND ?? '1';
+    const action = request.headers.get('X-Guide-Trial');
+    if (round !== '1' && round !== '2') return reject(503, 'Ensaio indisponível.');
+    if (extraction && (round === '2' ? !['2','2-compare'].includes(action) : action !== null)) {
+      return reject(403, 'Confirme o ensaio na página atualizada antes de analisar.');
+    }
+    if (extraction && round === '2' && !/^image\/(?:png|jpe?g)(?:;|$)/iu.test(request.headers.get('Content-Type') ?? '')) {
+      return reject(415, 'No segundo ensaio selecione fotografias JPG ou PNG.');
+    }
     const enabled = env.EXTRACTION_ENABLED === 'true' && Boolean(env.OPENAI_API_KEY?.trim())
       && env.USAGE_QUOTA && env.TRIAL_LIMIT;
     if (url.origin !== env.WORKER_ORIGIN || (extraction && (
@@ -40,7 +49,7 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
       return reject(403, 'Origem ou modo de ensaio não autorizado.');
     }
     if (extraction && !enabled) return reject(503, 'A leitura do ensaio está desativada.');
-    const ticket = {daily:env.USAGE_QUOTA, approved:false};
+    const ticket = {daily:env.USAGE_QUOTA, approved:false, round, compare:action === '2-compare'};
     const entered = Date.now();
     const trialMetrics = {};
     let phase;
@@ -58,7 +67,7 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
       const upstream = await provider(...args);
       trialMetrics.providerStatus = upstream.status;
       return upstream;
-    }, {accessFetcher, trialStage});
+    }, {accessFetcher, trialStage, trialResponse: values => Object.assign(trialMetrics, values)});
 
     const response = await handler(request, {...env, USAGE_QUOTA:undefined, [permit]:ticket});
     // Let Access authenticate the operator, but the popup may not signal

@@ -485,7 +485,7 @@ function parseDocument(responseBody, expectedPages, schema) {
 }
 
 export async function extractDocument({ id, name, bytes, mimeType }, {
-  apiKey, fetcher = fetch, signal, desktop = false, trial = false, trialEffort,
+  apiKey, fetcher = fetch, signal, desktop = false, trial = false, trialEffort, trialResponse,
 } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) {
     throw new ExtractionError(503, 'extraction_unavailable', 'A leitura automática está indisponível.');
@@ -510,12 +510,14 @@ export async function extractDocument({ id, name, bytes, mimeType }, {
   };
   signal ??= AbortSignal.timeout(compact ? TRIAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS);
 
-  let response;
+  let response, started;
   try {
+    const payload = JSON.stringify(request);
+    if (compact) started = Date.now();
     response = await fetcher(RESPONSES_URL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
+      body: payload,
       redirect: 'manual',
       signal,
     });
@@ -545,11 +547,29 @@ export async function extractDocument({ id, name, bytes, mimeType }, {
     if (error instanceof ExtractionError) throw error;
     throw unknownResult(signal, compact);
   }
+  const received = compact && Date.now();
+  let usage;
   try {
     const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(responseBytes));
+    if (compact) usage = body?.usage;
     return { id, name, ...parseDocument(body, expectedPages, schema) };
   } catch (error) {
     if (error instanceof ExtractionError) throw error;
     throw invalidExtraction();
+  } finally {
+    if (compact && trialResponse) {
+      // Never retain the usage object, raw response, IDs or arbitrary headers.
+      // Round trip includes transport. Only the provider can report its own time.
+      const elapsed = response.headers?.get?.('openai-processing-ms');
+      const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+      trialResponse({
+        providerRoundTripMs: Math.max(0, received - started),
+        providerProcessingMs: /^\d{1,8}(?:\.\d+)?$/u.test(elapsed) ? Math.round(Number(elapsed)) : null,
+        responseValidationMs: Math.max(0, Date.now() - received),
+        inputTokens: count(usage?.input_tokens), outputTokens: count(usage?.output_tokens),
+        reasoningTokens: count(usage?.output_tokens_details?.reasoning_tokens),
+        cachedTokens: count(usage?.input_tokens_details?.cached_tokens),
+      });
+    }
   }
 }

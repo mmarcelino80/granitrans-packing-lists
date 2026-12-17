@@ -17,7 +17,7 @@ export function clearCameraTimings() {
   try { performance.clearMeasures(cameraMeasure); } catch {}
 }
 
-function recordTiming(preparationMs, start, lastByte, validated) {
+function recordTiming(preparationMs, start, lastByte, validated, measure, file, dimensions) {
   // The phone and PC have independent clocks. Only the optional preparation
   // duration comes from the phone. Never record the header, file or digest.
   try {
@@ -27,6 +27,7 @@ function recordTiming(preparationMs, start, lastByte, validated) {
       validationMs: Math.round(validated - lastByte),
     };
     if (validPreparation(preparationMs)) detail.preparationMs = preparationMs;
+    measure?.(file, { ...dimensions, ...detail });
     performance.measure(cameraMeasure, {start, end:validated, detail});
   } catch { /* Optional diagnostics must not interrupt the connection. */ }
 }
@@ -53,7 +54,7 @@ export function header(data) {
   return meta;
 }
 
-export function receive(dc, session, {files, attach, busy, pending, progress, next, received}) {
+export function receive(dc, session, {files, attach, busy, pending, progress, next, received, measure}) {
   let meta, chunks = [], total = 0, checking = false, transfers = 0, timer, deadline;
   let cancelled = false, start;
   function clear() {
@@ -101,7 +102,7 @@ export function receive(dc, session, {files, attach, busy, pending, progress, ne
       const file = new File(chunks, name, {type});
       chunks = [];
       if (await digest(file) !== hash || !available()) throw Error();
-      await validatePhoto(file);
+      const dimensions = await validatePhoto(file);
       if (!available()) throw Error();
       const duplicate = await isDuplicate(file, hash, files);
       if (!available() || Date.now() >= deadline) throw Error();
@@ -117,7 +118,7 @@ export function receive(dc, session, {files, attach, busy, pending, progress, ne
       received(duplicate ? null : file);
       const validated = performance.now();
       dc.send(JSON.stringify({id, hash, result: duplicate ? 'duplicate' : 'ok'}));
-      if (!duplicate) recordTiming(preparationMs, start, lastByte, validated);
+      if (!duplicate) recordTiming(preparationMs, start, lastByte, validated, measure, file, dimensions);
       clear();
       session.touch();
     } catch { if (!cancelled) interrupt(); }

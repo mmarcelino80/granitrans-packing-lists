@@ -2,7 +2,7 @@ import {connect} from './link.mjs';
 import {draw} from './qr.mjs';
 import {receive, clearCameraTimings} from './transfer.mjs';
 
-export function install({button, small, files, attach, busy, pending}) {
+export function install({button, small, files, attach, busy, pending, measure}) {
   const panel = document.createElement('div');
   panel.className = 'remote-panel';
   panel.innerHTML = `
@@ -70,7 +70,7 @@ export function install({button, small, files, attach, busy, pending}) {
         status.textContent = 'Fotografe a primeira guia.';
         action.textContent = 'Desligar';
         cancel = receive(dc, session, {
-          files, attach, pending, busy: () => small.matches || busy(),
+          files, attach, pending, measure, busy: () => small.matches || busy(),
           next: () => number + 1,
           progress(value) {
             bar.hidden = false;

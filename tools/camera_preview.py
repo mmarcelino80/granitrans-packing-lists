@@ -24,7 +24,7 @@ FILES = (
     "index.html", "styles.css", "manifest.webmanifest", "manifest-mobile.webmanifest", "pwa-manifest.js",
     "app.mjs", "desktop-files.mjs", "trial-review.mjs", "packing-list.mjs", "guides.mjs", "review.mjs",
     "catalog-match.mjs", "logistics.mjs", "logistics-terms.mjs", "logistics-ui.mjs", "packing-pdf.mjs",
-    "desktop-materials.mjs", "desktop-destinations.mjs", "worker/warehouses.mjs",
+    "desktop-materials.mjs", "desktop-destinations.mjs", "desktop-totals.mjs", "trial-metrics.mjs", "worker/warehouses.mjs",
     "assets/app-icons.svg", "assets/granitrans-logo.png", "assets/granitrans-symbol.png",
     "assets/apple-touch-icon.png", "assets/icon-192.png", "assets/icon-512.png",
     *(f"assets/icon-v03-{size}.png" for size in (16, 24, 32, 48, 192, 512)),

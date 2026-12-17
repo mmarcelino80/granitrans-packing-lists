@@ -75,7 +75,7 @@ function fileName(request) {
 
 // Only the isolated trial entry point supplies this observer. No request header,
 // document field or user preference can select the trial extraction contract.
-export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialStage } = {}) {
+export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialStage, trialResponse } = {}) {
   const accessDependencies = { fetchImpl: accessFetcher };
   return async function handle(request, env) {
     const url = new URL(request.url);
@@ -120,7 +120,9 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialSta
         throw new ExtractionError(400, 'invalid_request_id', 'O identificador do pedido de leitura é inválido.');
       }
       const name = fileName(request);
+      const readStart = trialStage && Date.now();
       const file = await readDocument(request);
+      if (trialStage) trialResponse?.({ receiveMs: Math.max(0, Date.now() - readStart) });
       const digest = await crypto.subtle.digest('SHA-256', file.bytes);
       const id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
       if (trialStage && request.signal.aborted) {
@@ -133,7 +135,9 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialSta
       const desktop = suppliedOrigin === workerOrigin && request.headers.get('X-Guide-Layout') === 'desktop';
       const trial = desktop && Boolean(trialStage);
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(trial ? TRIAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS)]);
-      const document = await extractDocument({ ...file, id, name }, { apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop, trial });
+      const document = await extractDocument({ ...file, id, name }, {
+        apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop, trial, trialResponse,
+      });
       return reply({ documents: [document] }, 200, origin);
     } catch (error) {
       if (error instanceof SecurityError || error instanceof ExtractionError) {

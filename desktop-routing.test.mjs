@@ -190,7 +190,7 @@ test('only an unambiguous routing can replace an absent field or a factory trans
     totals: [{ scope: 'destination', destination: 'Negrais', quantity: '1', unit: 'ch' }],
   });
   assert.match(organizeGuides([disputed]).results[0].warnings.join(' '), /Total impresso por confirmar/);
-  assert.match(result(stone({ description: 'Chapa de encosto PEDRA ROSA 002' })).text, /1 ch de encosto PEDRA ROSA 002/);
+  assert.match(result(stone({ description: 'Chapa de encosto PEDRA ROSA 002' })).text, /1 ch ENCOSTO PEDRA ROSA 002/);
 });
 
 test('the approved locality resolves loading, discharge, destination, routing labels and totals locally', () => {
