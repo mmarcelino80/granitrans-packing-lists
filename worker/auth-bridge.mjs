@@ -7,9 +7,51 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
   const processing = new Set();
   let trial = false;
   let sessionStatus = 0;
+  let keyFormatError = false;
 
   function notify(data) {
     if (nonce && opener) opener.postMessage({ ...data, nonce }, target);
+  }
+
+  // This script runs alone in the authenticated window. Never relay an
+  // upstream error message, arbitrary response properties or headers.
+  function trialResult(status, body) {
+    const source = body?.trialMetrics;
+    const trialMetrics = {};
+    if (['auth', 'read', 'quota', 'prepare', 'upstream'].includes(source?.phase)) {
+      trialMetrics.phase = source.phase;
+    }
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    for (const key of [
+      'workerMs', 'authMs', 'readMs', 'receiveMs', 'quotaMs', 'prepareMs', 'upstreamMs',
+      'providerRoundTripMs', 'providerProcessingMs', 'responseValidationMs',
+      'inputTokens', 'outputTokens', 'reasoningTokens', 'cachedTokens',
+    ]) {
+      if (count(source?.[key])) trialMetrics[key] = source[key];
+    }
+    if (count(source?.providerStatus) && source.providerStatus >= 100 && source.providerStatus <= 599) {
+      trialMetrics.providerStatus = source.providerStatus;
+    }
+    const result = { trialMetrics };
+    if (count(body?.trialUpstreamMs)) result.trialUpstreamMs = body.trialUpstreamMs;
+    if (status === 200 && Array.isArray(body?.documents) && body.documents.length === 1
+      && !body.error && !body.diagnosticCode) {
+      result.documents = body.documents;
+      return result;
+    }
+    const code = body?.diagnosticCode ?? body?.code;
+    if ([
+      'duplicate_request', 'trial_limit', 'trial_unavailable', 'trial_mismatch', 'ambiguous_request',
+      'extraction_rejected', 'extraction_busy', 'invalid_extraction', 'extraction_refused',
+      'extraction_timeout', 'extraction_transport', 'extraction_token_limit', 'extraction_incomplete',
+      'extraction_authentication', 'extraction_key_format', 'extraction_permission', 'extraction_model',
+      'extraction_invalid_key', 'extraction_ip_restricted', 'extraction_organization',
+      'extraction_quota', 'extraction_schema', 'extraction_parameter', 'extraction_provider', 'extraction_redirect',
+      'invalid_image', 'image_too_large', 'document_too_large', 'unsupported_media_type',
+      'invalid_document_signature', 'empty_document', 'unreadable_document', 'unreadable_pdf',
+      'empty_pdf', 'too_many_pages', 'invalid_name', 'invalid_request_id',
+    ].includes(code)) result.diagnosticCode = code;
+    return result;
   }
 
   async function verifySession() {
@@ -21,6 +63,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
       });
       sessionStatus = response.status;
       const result = await response.json();
+      keyFormatError = sessionStatus === 503 && result?.diagnosticCode === 'extraction_key_format';
       trial = response.ok && result.authenticated === true && result.trial === true;
       return response.ok && result.authenticated === true;
     } catch {
@@ -29,8 +72,11 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
   }
 
   if (!await verifySession()) {
-    statusNode.textContent = 'Não foi possível confirmar a sessão Cloudflare Access.';
-    notify({ type: 'granitrans:auth-error', status: sessionStatus });
+    statusNode.textContent = keyFormatError
+      ? 'A chave do serviço de leitura está em falta ou tem um formato inválido. Nenhuma guia foi enviada.'
+      : 'Não foi possível confirmar a sessão Cloudflare Access.';
+    notify({ type: 'granitrans:auth-error', status: sessionStatus,
+      ...(keyFormatError ? { diagnosticCode: 'extraction_key_format' } : {}) });
     return;
   }
 
@@ -112,7 +158,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
         if (timed && (signal.aborted || error?.name === 'TimeoutError')) throw error;
         return null;
       });
-      result(response.status, body);
+      result(response.status, timed ? trialResult(response.status, body) : body);
     } catch (error) {
       const timedOut = signal.aborted || error?.name === 'TimeoutError';
       result(0, timed ? { diagnosticCode: timedOut ? 'bridge_timeout' : 'bridge_transport' } : null);

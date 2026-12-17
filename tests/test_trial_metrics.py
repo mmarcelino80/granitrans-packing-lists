@@ -12,7 +12,10 @@ from urllib.parse import urlparse
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-from tools.camera_preview import TRIAL_APP, TRIAL_EXTRACTION, TRIAL_SIGNAL, resources
+from tools.camera_preview import TRIAL_APP as APP_ORIGIN, TRIAL_EXTRACTION as WORKER_ORIGIN, TRIAL_SIGNAL, resources
+
+TRIAL_APP = "https://app.example.test"
+TRIAL_EXTRACTION = "https://read.example.test"
 
 ROOT = Path(__file__).resolve().parents[1]
 MIME = {".mjs": "text/javascript", ".js": "text/javascript", ".css": "text/css",
@@ -31,6 +34,9 @@ class TrialMetrics(unittest.TestCase):
     def setUpClass(cls):
         assets = resources(lambda name: (ROOT / name).read_bytes(), TRIAL_SIGNAL, mode="full")
         cls.headers = dict(line.strip().split(": ", 1) for line in assets.pop("_headers").decode().splitlines()[1:])
+        assets["extraction-config.mjs"] = (assets["extraction-config.mjs"]
+                                           .replace(APP_ORIGIN.encode(), TRIAL_APP.encode())
+                                           .replace(WORKER_ORIGIN.encode(), TRIAL_EXTRACTION.encode()))
         cls.assets = assets
         cls.bridge = subprocess.check_output([
             "node", "--input-type=module", "-e",
@@ -39,13 +45,21 @@ class TrialMetrics(unittest.TestCase):
         cls.photos = [photo(n) for n in (1, 2, 3)]
         runner = sync_playwright().start()
         cls.addClassCleanup(runner.stop)
-        cls.browser = runner.chromium.launch(executable_path=os.getenv("CHROMIUM") or which("chromium"),
-                                             proxy={"server": "http://127.0.0.1:1"}, chromium_sandbox=os.name == "nt")
+        proxy = {"server": "http://127.0.0.1:1"}
+        cls.firefox = os.getenv("GRANITRANS_TRIAL_BROWSER") == "firefox"
+        if cls.firefox:
+            cls.browser = runner.firefox.launch(proxy=proxy)
+        else:
+            cls.browser = runner.chromium.launch(executable_path=os.getenv("CHROMIUM") or which("chromium"),
+                                                 proxy=proxy, chromium_sandbox=os.name == "nt")
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
         self.errors, self.calls, self.hold = [], [], []
-        context = self.browser.new_context(offline=True, service_workers="block", locale="pt-PT",
+        self.reject_session = self.reject_provider = False
+        # Firefox aborts before the mock route in offline mode. The inert
+        # loopback proxy, .test origins and catch-all route isolate both engines.
+        context = self.browser.new_context(offline=not self.firefox, service_workers="block", locale="pt-PT",
                                            viewport={"width": 1440, "height": 960})
         self.addCleanup(context.close)
         context.route("**/*", self.serve)
@@ -72,6 +86,9 @@ class TrialMetrics(unittest.TestCase):
                     ';startAuthBridge({target:' + json.dumps(TRIAL_APP) +
                     ',nonce:new URLSearchParams(location.search).get("nonce"),token:"mock",expiresAt:Date.now()+120000})</script>'))
             if name == "session-check":
+                if self.reject_session:
+                    return route.fulfill(status=503, json={"error": "privado",
+                                         "diagnosticCode": "extraction_key_format", "headers": "privado"})
                 return route.fulfill(json={"authenticated": True, "trial": True})
             if name == "extract":
                 self.calls.append(route.request.headers["x-guide-trial"])
@@ -88,6 +105,12 @@ class TrialMetrics(unittest.TestCase):
         metrics = {"workerMs": 12, "receiveMs": 1, "readMs": 2, "authMs": 2, "prepareMs": 1, "quotaMs": 1,
                    "phase": "upstream", "private": "privado", "providerRoundTripMs": 5,
                    "providerProcessingMs": 3, "responseValidationMs": 1}
+        if self.reject_provider:
+            code = ("extraction_rejected", "extraction_authentication", "extraction_invalid_key")[number-1]
+            metrics.update(providerStatus=401, inputTokens="privado", outputTokens=-1)
+            return route.fulfill(status=502, json={"trialMetrics": metrics, "diagnosticCode": code,
+                                 "code": "privado", "error": "privado", "headers": "privado",
+                                 "documents": [{"name": "privado"}], "trialUpstreamMs": 80})
         if number == 2:
             return route.fulfill(status=504, json={"trialMetrics": metrics, "diagnosticCode": "extraction_timeout",
                                                     "error": "Tempo excedido."})
@@ -110,6 +133,70 @@ class TrialMetrics(unittest.TestCase):
 
     def tearDown(self):
         self.assertEqual(self.errors, [])
+
+    def capture_replies(self):
+        self.page.evaluate("""() => {
+            window.replies = [];
+            window.addEventListener('message', e => {
+                if (['granitrans:result','granitrans:auth-error'].includes(e.data?.type)) {
+                    window.replies.push(e.data);
+                }
+            });
+        }""")
+
+    def test_three_provider_rejections_keep_http_codes_without_relaying_sensitive_content(self):
+        self.capture_replies()
+        self.add(self.photos)
+        self.compare.check()
+        self.reject_provider = True
+        self.expected = 3
+        self.start.click()
+        report, = self.report()
+        self.assertEqual((report["peakRequests"], report["failures"]), (3, 3))
+        self.assertIsNone(report["meanCompletedRequestMs"])
+        self.assertEqual(self.calls, ["2-compare"] * 3)
+        replies = self.page.evaluate("window.replies")
+        self.assertEqual(len(replies), 3)
+        self.assertNotIn("privado", json.dumps(replies))
+        for reply in replies:
+            self.assertEqual(set(reply["result"]), {"trialMetrics", "diagnosticCode", "trialUpstreamMs"})
+        for i, row in enumerate(report["photos"]):
+            code = "extraction_authentication" if i < 2 else "extraction_invalid_key"
+            self.assertEqual(row["diagnosticCode"], code)
+            self.assertEqual((row["status"], row["providerStatus"]), (502, 401))
+            self.assertEqual((row["phase"], row["attempt"]), ("upstream", "reserved"))
+            self.assertEqual(row["upstreamMs"], 80)
+            self.assertIsNone(row["inputTokens"])
+            self.assertIsNone(row["outputTokens"])
+            self.assertNotIn("code", row)
+            detail = self.page.locator(".file-diagnostic").nth(i)
+            detail.locator("summary").click()
+            for value in (code, "Worker HTTP 502", "Fornecedor HTTP 401", "upstream", "reserved"):
+                expect(detail).to_contain_text(value)
+        expect(self.page.locator(".file-failure").first).to_contain_text("autenticação do serviço de leitura")
+        expect(self.page.locator(".file-failure").last).to_contain_text("chave do ensaio é inválida")
+        self.assertTrue(all("privado" not in msg for msg in self.page.locator(".file-failure").all_text_contents()))
+        expect(self.page.locator(".retry-entry")).to_have_count(0)
+        self.start.click()
+        expect(self.page.locator("#analysis-status")).to_contain_text("Não foi feito outro pedido")
+        self.assertEqual(self.calls, ["2-compare"] * 3)
+
+    def test_bad_key_format_during_login_never_sends_an_attachment(self):
+        self.capture_replies()
+        self.reject_session = True
+        self.add(self.photos[0])
+        self.start.click()
+        report, = self.report()
+        self.assertEqual(self.calls, [])
+        self.assertEqual((report["failures"], report["peakRequests"]), (1, 0))
+        row, = report["photos"]
+        self.assertEqual((row["status"], row["providerStatus"]), (503, None))
+        self.assertEqual((row["diagnosticCode"], row["attempt"]), ("extraction_key_format", "not_sent"))
+        self.assertIsNone(row["requestMs"])
+        reply, = self.page.evaluate("window.replies")
+        self.assertEqual(set(reply), {"type", "status", "nonce", "diagnosticCode"})
+        expect(self.page.locator(".file-failure")).to_contain_text("formato inválido")
+        expect(self.page.locator(".file-failure")).not_to_contain_text("privado")
 
     def test_paid_comparison_needs_fresh_consent_and_real_click(self):
         expect(self.compare).not_to_be_checked()

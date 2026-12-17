@@ -2,23 +2,35 @@
 // deliberately leaves the production handler without a quota binding.
 import {createHandler} from '../../worker/index.mjs';
 import {permit} from './quota.mjs';
+import {classifyRejection, validCredentialFormat} from './provider.mjs';
 export {TrialLimit} from './quota.mjs';
 
 const origin = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/u;
 
 const providerErrors = new Map([
+  ['extraction_authentication', 'Falhou a autenticação do serviço de leitura na OpenAI. Verifique a chave e o acesso do projeto de ensaio.'],
+  ['extraction_invalid_key', 'Falhou a autenticação do serviço de leitura. A OpenAI recusou a chave do ensaio.'],
+  ['extraction_ip_restricted', 'Falhou a autenticação do serviço de leitura. A origem do pedido não é permitida pelo projeto.'],
+  ['extraction_organization', 'Falhou a autenticação do serviço de leitura. Verifique a organização da chave.'],
+  ['extraction_permission', 'A OpenAI recusou o acesso ao serviço de leitura. Verifique as permissões do projeto.'],
+  ['extraction_model', 'O modelo de leitura não está disponível para o projeto.'],
+  ['extraction_quota', 'Verifique o saldo e o limite de despesa do projeto na OpenAI.'],
+  ['extraction_schema', 'O serviço de leitura recusou o esquema de dados.'],
+  ['extraction_parameter', 'O serviço de leitura recusou um parâmetro do pedido.'],
+  ['extraction_provider', 'O fornecedor do serviço de leitura devolveu um erro interno.'],
+  ['extraction_redirect', 'O serviço de leitura devolveu um redirecionamento inesperado.'],
   ['extraction_timeout', 'A análise excedeu o tempo disponível.'],
   ['extraction_transport', 'A ligação ao serviço foi interrompida.'],
   ['extraction_incomplete', 'O serviço devolveu uma leitura incompleta.'],
   ['invalid_extraction', 'A resposta recebida não passou a validação.'],
   ['extraction_token_limit', 'A leitura atingiu o limite de saída.'],
-  ['extraction_busy', 'O serviço de leitura está ocupado.'],
+  ['extraction_busy', 'O fornecedor limitou os pedidos de leitura.'],
   ['extraction_refused', 'O serviço recusou a leitura automática.'],
   ['extraction_rejected', 'O serviço devolveu um erro de leitura.'],
 ]);
 
-function reject(status, error) {
-  return Response.json({error}, {status, headers:{
+function reject(status, error, diagnosticCode) {
+  return Response.json({error, diagnosticCode}, {status, headers:{
     'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
   }});
 }
@@ -41,7 +53,8 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
     if (extraction && round === '2' && !/^image\/(?:png|jpe?g)(?:;|$)/iu.test(request.headers.get('Content-Type') ?? '')) {
       return reject(415, 'No segundo ensaio selecione fotografias JPG ou PNG.');
     }
-    const enabled = env.EXTRACTION_ENABLED === 'true' && Boolean(env.OPENAI_API_KEY?.trim())
+    const keyReady = validCredentialFormat(env.OPENAI_API_KEY);
+    const enabled = env.EXTRACTION_ENABLED === 'true'
       && env.USAGE_QUOTA && env.TRIAL_LIMIT;
     if (url.origin !== env.WORKER_ORIGIN || (extraction && (
       request.method !== 'POST' || url.search || request.headers.get('Origin') !== env.WORKER_ORIGIN
@@ -52,7 +65,7 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
     const ticket = {daily:env.USAGE_QUOTA, approved:false, round, compare:action === '2-compare'};
     const entered = Date.now();
     const trialMetrics = {};
-    let phase;
+    let phase, rejection;
     let previous;
     const trialStage = next => {
       const now = Date.now();
@@ -66,14 +79,23 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
       trialStage('upstream');
       const upstream = await provider(...args);
       trialMetrics.providerStatus = upstream.status;
+      if (!upstream.ok) rejection = await classifyRejection(upstream);
       return upstream;
     }, {accessFetcher, trialStage, trialResponse: values => Object.assign(trialMetrics, values)});
 
-    const response = await handler(request, {...env, USAGE_QUOTA:undefined, [permit]:ticket});
+    // Keep Access + session checks in front of configuration errors. Supplying
+    // no key stops /extract before the attachment is read or quota is reserved.
+    const response = await handler(request, {...env, USAGE_QUOTA:undefined, [permit]:ticket,
+      OPENAI_API_KEY:keyReady ? env.OPENAI_API_KEY : undefined});
     // Let Access authenticate the operator, but the popup may not signal
     // readiness (or collect any attachment) until the trial is fully configured.
     if (url.pathname === '/session-check' && response.ok && !enabled) {
       return reject(503, 'A leitura do ensaio está desativada.');
+    }
+    if (!keyReady && ((url.pathname === '/session-check' && response.ok)
+      || (extraction && phase === 'read' && response.status === 503))) {
+      return reject(503, 'A chave do serviço de leitura está em falta ou tem um formato inválido. Nenhuma guia foi analisada.',
+        'extraction_key_format');
     }
     if (!extraction || !phase) return response;
     trialMetrics.phase = phase;
@@ -86,9 +108,9 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
       return Response.json({...body, ...timing}, {status, headers});
     }
 
-    // The billable request already started. Do not relay any provider body,
+    // The upstream request already started. Do not relay any provider body,
     // identifier or legacy "code" which might permit retry in an older client.
-    const diagnosticCode = providerErrors.has(body.code) ? body.code : 'ambiguous_request';
+    const diagnosticCode = rejection ?? (providerErrors.has(body.code) ? body.code : 'ambiguous_request');
     const message = providerErrors.get(diagnosticCode) ?? 'Leitura não confirmada.';
     const error = message + ' A tentativa ficou reservada. Não é possível confirmar a faturação.';
     return Response.json({error, diagnosticCode, ...timing}, {status, headers});

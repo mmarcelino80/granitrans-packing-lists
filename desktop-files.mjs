@@ -211,7 +211,8 @@ export function createDesktopFiles({ state, logistics, retry, redraw, reviewing 
       const d = entry.diagnostic;
       const info = node('details', 'file-diagnostic');
       info.append(node('summary', '', 'Diagnóstico'), node('span', '', [
-        d.code, d.status && 'HTTP ' + d.status, d.phase, d.attempt,
+        d.code, d.status && (d.providerStatus ? 'Worker HTTP ' : 'HTTP ') + d.status,
+        d.providerStatus && 'Fornecedor HTTP ' + d.providerStatus, d.phase, d.attempt,
         Number.isFinite(d.durationMs) && 'Pedido ' + d.durationMs + ' ms',
         Number.isFinite(d.upstreamMs) && 'Fornecedor e validação ' + d.upstreamMs + ' ms',
       ].filter(Boolean).join(' · ')));

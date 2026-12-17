@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createExtractionClient } from './extraction-client.mjs';
+import { createExtractionClient, trialDiagnosticFields } from './extraction-client.mjs';
 
 const origin = 'https://packing-api.example';
 const guide = new File(['synthetic test'], 'guia.png', { type: 'image/png' });
@@ -367,6 +367,69 @@ test('trial receives partial out-of-order results with per-file metrics, never u
   assert.doesNotMatch(JSON.stringify(diagnostics),/privateDetail|log this|\.jpg|Tempo excedido|nonce|token/);
   assert.equal(popup.messages.filter(m=>m.data.type==='granitrans:extract').length,3);
   assert.equal(win.timers.size,0);
+});
+
+test('trial separates provider errors from Access and never displays the server response', async () => {
+  for (const [supplied, providerStatus, phrase] of [
+    ['extraction_rejected', 401, 'autenticação do serviço de leitura'],
+    ['extraction_authentication', 401, 'autenticação do serviço de leitura'],
+    ['extraction_invalid_key', 401, 'chave do ensaio é inválida'],
+    ['extraction_ip_restricted', 401, 'endereço IP'],
+    ['extraction_organization', 401, 'organização'],
+    ['extraction_permission', 403, 'permissão'],
+    ['extraction_model', 404, 'modelo'],
+    ['extraction_quota', 429, 'saldo'],
+    ['extraction_busy', 429, 'limite de pedidos'],
+    ['extraction_schema', 400, 'esquema JSON'],
+    ['extraction_parameter', 400, 'parâmetro'],
+    ['extraction_provider', 500, 'erro interno'],
+    ['extraction_redirect', 307, 'redirecionamento'],
+    ['extraction_rejected', 422, 'rejeitou'],
+    ['untrusted', 502, 'Leitura não confirmada'],
+  ]) {
+    const {win, popup, send, diagnostics} = await trialConnection();
+    const pending = send(attempt);
+    win.result(popup, 502, {
+      diagnosticCode: supplied, error:'untrusted', raw:'untrusted',
+      trialMetrics:{phase:'upstream', providerStatus, inputTokens:'untrusted', headers:'untrusted'},
+    });
+    await assert.rejects(pending, error => {
+      assert(error.alreadyAccepted && !error.canStartNewAttempt);
+      assert(error.message.includes(phrase), error.message);
+      assert.match(error.message, /reservada.*Faturação por confirmar/u);
+      assert.doesNotMatch(error.message, /sessão|untrusted|Volte a analisar/u);
+      return true;
+    });
+    const diagnosticCode = supplied === 'untrusted' ? 'ambiguous_request'
+      : supplied === 'extraction_rejected' && providerStatus === 401 ? 'extraction_authentication' : supplied;
+    assert.deepEqual(trialDiagnosticFields(diagnostics[0]), {
+      status:502, providerStatus, diagnosticCode, phase:'upstream', attempt:'reserved',
+    });
+    assert.doesNotMatch(JSON.stringify(diagnostics), /untrusted/);
+    assert.equal(popup.messages.filter(m => m.data.type === 'granitrans:extract').length, 1);
+    assert.equal(win.timers.size, 0);
+  }
+});
+
+test('a configuration rejection after session verification is not a provider reservation', async () => {
+  const {win, popup, send, diagnostics} = await trialConnection();
+  const pending = send(attempt);
+  win.result(popup, 503, {diagnosticCode:'extraction_key_format', error:'untrusted'});
+  await assert.rejects(pending, error => {
+    assert(!error.alreadyAccepted && !error.canStartNewAttempt);
+    assert.match(error.message, /formato inválido.*nem reserva/u);
+    assert.doesNotMatch(error.message, /untrusted/u);
+    return true;
+  });
+  assert.deepEqual(trialDiagnosticFields(diagnostics[0]), {
+    status:503, providerStatus:null, diagnosticCode:'extraction_key_format', phase:'prepare', attempt:'not_sent',
+  });
+});
+
+test('trial diagnostic export rejects arbitrary labels and invalid HTTP status values', () => {
+  const row = trialDiagnosticFields({code:'untrusted', phase:'untrusted', attempt:'untrusted',
+    status:'502', providerStatus:600, headers:'untrusted', error:'untrusted', requestId:'untrusted'});
+  assert.deepEqual(row, {diagnosticCode:null, phase:null, attempt:null, status:null, providerStatus:null});
 });
 
 test('trial distinguishes ambiguous transport, timeout, invalid data, quota, input and auth failures',async () => {

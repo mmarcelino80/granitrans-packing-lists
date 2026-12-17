@@ -69,6 +69,16 @@ Os diagnósticos temporários de cada tentativa incluem apenas códigos conhecid
 
 As diferenças entre as durações incluem transporte, espera, serialização e variação dos relógios. Uma fase muito curta pode medir zero. A aplicação não deve concluir que houve timeout só pela duração. Um diagnóstico `extraction_timeout` distingue o prazo do Worker do prazo da janela (`bridge_timeout`) ou da aplicação (`client_timeout`). Uma interrupção sem resposta deixa a faturação por confirmar.
 
+## Diagnóstico do acesso ao fornecedor
+
+Uma resposta 401 do fornecedor na fase `upstream` chega ao desktop com HTTP 502 do Worker e `providerStatus` igual a 401. O operador já passou pelo Access. A tentativa permanece reservada e a faturação fica por verificar. Não reenviar uma fotografia para diagnosticar a autenticação.
+
+A janela confirma o formato da credencial através de `/session-check` depois de validar a identidade e antes de pedir um anexo. Abrir diretamente `/auth` no endereço do Worker de teste permite verificar esse passo sem fotografias, reservas ou pedidos à OpenAI. A validação recusa espaços, quebras de linha, aspas, caracteres impróprios e prefixos de autenticação colados com a chave. O segredo é usado sem transformações. Um formato aceite não comprova validade ou permissões.
+
+Para investigar um 401, verificar no projeto de ensaio a chave ativa, a associação à organização e eventuais restrições de IP. Para utilizar a API Responses é necessário acesso de escrita. Se a chave tiver sido desativada, criar uma credencial exclusiva do projeto e substituir apenas o segredo `OPENAI_API_KEY` no Worker de leitura do ensaio, diretamente no painel Cloudflare. Guardar somente o valor da chave. Não copiar chaves para comandos, ficheiros, capturas, diagnósticos ou para a PR.
+
+O Worker classifica falhas através do estado HTTP e de um conjunto fechado de códigos técnicos. A leitura opcional de um erro JSON está limitada a 8 KiB em memória. Mensagens, identificadores e cabeçalhos do fornecedor nunca são devolvidos. A janela e a aplicação voltam a filtrar os dados antes de os apresentar ou exportar. Um erro de credencial, de organização ou de IP só recebe uma classificação específica com um código inequívoco. O estado 401 isolado fica como falha de autenticação. Um 429 pode indicar limitação de pedidos ou falta de quota. Só um código explícito de quota ou faturação justifica a segunda classificação.
+
 ## Esquema compacto e ensaios futuros
 
 O ensaio desktop usa chaves curtas por linha e partilha as definições dos avisos e totais. O Worker valida a estrutura e repõe os nomes completos dos campos antes de interpretar dúvidas, códigos e números de guia. O índice do ficheiro e a numeração impressa das folhas são independentes. O pedido exclui áreas suplementares por linha quando a quantidade física já existe, mantendo mercadorias movimentadas em m² e totais impressos.

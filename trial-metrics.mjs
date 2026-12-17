@@ -1,11 +1,12 @@
-// Isolated HTTPS trial. The in-memory report is built from a numeric allowlist.
+// Isolated HTTPS trial. Only measured numbers and closed technical codes are exported.
 // Never serialise a File, a client diagnostic, a request or a response object.
 import { validatePhoto } from './remote/images.mjs';
+import { trialDiagnosticFields } from './extraction-client.mjs';
 
 const value = n => Number.isFinite(n) && n >= 0 ? Math.round(n * 10) / 10 : null;
 const now = () => performance.now();
 const counters = [
-  'status', 'providerStatus', 'bridgeMs', 'workerMs', 'authMs', 'readMs', 'receiveMs',
+  'bridgeMs', 'workerMs', 'authMs', 'readMs', 'receiveMs',
   'quotaMs', 'prepareMs', 'providerRoundTripMs', 'providerProcessingMs', 'responseValidationMs',
   'upstreamMs', 'responseHeadersMs', 'inputTokens', 'outputTokens', 'reasoningTokens', 'cachedTokens',
 ];
@@ -35,6 +36,7 @@ async function imageMetrics(row, file, timing) {
 }
 
 function transport(row, diagnostic) {
+  Object.assign(row, trialDiagnosticFields(diagnostic));
   for (const key of counters) row[key] = value(diagnostic?.[key]);
   // Fetch cannot observe the exact upload boundary. The envelope includes
   // request setup, transit, Access and receipt/inspection of the body.
@@ -73,8 +75,10 @@ export function measureBatch(files, camera, start) {
       row.requestMs = value(duration);
       transport(row, diagnostic);
     },
-    failed(file) {
+    failed(file, diagnostic) {
       const row = rows.get(file);
+      // A failure before dispatch has no timing callback from the bridge.
+      if (row.requestMs === null && diagnostic) Object.assign(row, trialDiagnosticFields(diagnostic));
       row.outcome = 'failed';
       row.elapsedMs = value(now() - start);
     },

@@ -143,6 +143,109 @@ test('session handshake never asks for an attachment when the trial cannot run',
   assert.equal(entries.size + calls.length + rows.size,0);
 });
 
+test('trial credentials are checked only after authentication, before file handling or either quota', async () => {
+  const {login,send,rows,calls,entries} = await fixture();
+  for (const value of [
+    undefined,null,{},'','  ','Bearer','Bearer dummy','OPENAI_API_KEY=dummy',' demo','demo ',
+    'de mo','demo\r','\ndemo','demo\n','de\nmo','\ufeffdemo','dem\u200bo','\x60demo\x60',
+    '"demo"',"'demo'",'“demo”','de:mo','demo\t','de\\mo','d\u212Amo',
+  ]) {
+    const overrides = {OPENAI_API_KEY:value};
+    for (const response of [await login(overrides),await send(png,{},overrides)]) {
+      assert.equal(response.status,503);
+      const result = await response.json();
+      assert.equal(result.diagnosticCode,'extraction_key_format');
+      assert.deepEqual(Object.keys(result).sort(),['diagnosticCode','error']);
+      assert.doesNotMatch(result.error,/demo|dummy|Bearer/iu);
+    }
+  }
+  const denied = await send(png,{Authorization:''},{OPENAI_API_KEY:'invalid format'});
+  assert.equal(denied.status,401);
+  assert.equal((await denied.json()).diagnosticCode,undefined);
+  assert.equal(calls.length+rows.size+entries.size,0);
+});
+
+test('same trial-only credential and unchanged request contract through both rounds, 401 never retried', async () => {
+  const local = 'offline-' + crypto.randomUUID();
+  let contract = false;
+  const {send,rows,entries,calls} = await fixture([], init => {
+    contract = init.headers.Authorization === 'Bearer ' + local && init.method === 'POST'
+      && init.redirect === 'manual' && Object.keys(init.headers).sort().join(',') === 'Authorization,Content-Type';
+    return Response.json({error:{message:'untrusted detail',param:'secret',type:'invalid_request_error'}},{status:401});
+  });
+  const settings = {OPENAI_API_KEY:local};
+  for (const file of [png,...files.slice(0,2)]) assert.equal((await send(file,{},settings)).status,502);
+  const first = structuredClone(rows.get('reserved'));
+  const config = {...settings,TRIAL_ROUND:'2'};
+  const headers = {'X-Guide-Trial':'2-compare'};
+  contract = false;
+  const failed = await send(png,headers,config);
+  assert.ok(contract);
+  assert.equal(failed.status,502);
+  const body = await failed.json();
+  assert.equal(body.trialMetrics.providerStatus,401);
+  assert.equal(body.trialMetrics.phase,'upstream');
+  assert.equal(body.diagnosticCode,'extraction_authentication');
+  assert.equal(body.code,undefined);
+  assert.match(body.error,/autenticação do serviço de leitura/iu);
+  assert.ok(!JSON.stringify(body).includes(local));
+  assert.doesNotMatch(JSON.stringify(body),/untrusted|secret|Bearer|Authorization|invalid_request_error/u);
+  assert.equal((await send(png,headers,config)).status,409);
+  assert.deepEqual(first,rows.get('reserved'));
+  assert.equal(rows.get('reserved-v040-round-2').length,1);
+  assert.equal(calls.length,4);
+  assert.equal(entries.get('daily').total,4);
+  assert.deepEqual(calls[0],calls.at(-1));
+});
+
+test('provider failures have fixed categories without passing through response content, headers or IDs', async () => {
+  for (const [status,details,expected] of [
+    [401,{code:'invalid_api_key'},'extraction_invalid_key'],
+    [401,{code:'invalid_organization'},'extraction_organization'],
+    [401,{code:'ip_not_authorized'},'extraction_ip_restricted'],
+    [401,{code:'model_not_found'},'extraction_authentication'],
+    [401,{code:'constructor'},'extraction_authentication'],
+    [401,{code:['invalid_api_key']},'extraction_authentication'],
+    [400,{code:'invalid_json_schema'},'extraction_schema'],
+    [400,{param:'text.format.schema'},'extraction_schema'],
+    [400,{code:'unsupported_parameter'},'extraction_parameter'],
+    [400,{code:'private-detail'},'extraction_rejected'],
+    [403,{},'extraction_permission'],
+    [404,{code:'model_not_found'},'extraction_model'],
+    [404,{},'extraction_rejected'],
+    [429,{type:'insufficient_quota'},'extraction_quota'],
+    [429,{code:'rate_limit_exceeded'},'extraction_busy'],
+    [502,{code:'invalid_api_key'},'extraction_provider'],
+    [307,{},'extraction_redirect'],
+  ]) {
+    const {send,calls} = await fixture([],()=>Response.json({
+      error:{message:'private-detail',...details},id:'private-id',
+    },{status,headers:{'X-Private':'private-detail',Location:'https://private.invalid/'}}));
+    const failed = await send(png);
+    assert.equal(failed.status,status===429 ? 503 : 502);
+    const result = await failed.json();
+    assert.equal(result.diagnosticCode,expected);
+    assert.equal(result.trialMetrics.providerStatus,status);
+    assert.equal(result.code,undefined);
+    assert.equal(failed.headers.has('Location'),false);
+    assert.equal(failed.headers.has('X-Private'),false);
+    assert.doesNotMatch(JSON.stringify(result),/private|invalid_api_key|constructor|unauthorized|sample\.png|Bearer|secret/iu);
+    assert.equal(calls.length,1);
+  }
+});
+
+test('401 falls back to authentication when error details are malformed, oversized or unavailable', async () => {
+  const json = {status:401,headers:{'Content-Type':'application/json'}};
+  for (const body of [null, 'untrusted',JSON.stringify({error:{code:'invalid_api_key',detail:'x'.repeat(8193)}}),
+    new ReadableStream({start(controller){controller.error(Error('untrusted'));}})]) {
+    const {send} = await fixture([],()=>new Response(body,json));
+    const failure = await (await send(png)).json();
+    assert.equal(failure.diagnosticCode,'extraction_authentication');
+    assert.equal(failure.trialMetrics.providerStatus,401);
+    assert.doesNotMatch(JSON.stringify(failure),/untrusted/u);
+  }
+});
+
 test('simultaneous repeated bytes and reused UUID spend one slot across sessions and filenames', async () => {
   const {send, login, calls, rows, entries} = await fixture();
   const another = await login();
@@ -208,7 +311,7 @@ test('a provider failure stays reserved and has no automatic or manual repeat ch
   assert.equal(failed.status,502);
   const body = await failed.json();
   assert.equal(body.code, undefined);
-  assert.equal(body.diagnosticCode,'extraction_rejected');
+  assert.equal(body.diagnosticCode,'extraction_provider');
   assert.equal(body.trialMetrics.providerStatus,503);
   assert.equal(body.trialMetrics.phase,'upstream');
   assert.equal(body.trialUpstreamMs,body.trialMetrics.upstreamMs);
@@ -259,16 +362,21 @@ test('second round requires the intact first ledger, a new UUID, an image and ex
   assert.equal(entries.size,0);
 });
 
-test('compiled trial, popup and app negotiate 90/105/110 seconds and relay a timeout without another reservation', async t => {
+for (const failure of ['timeout', '401']) {
+test('compiled trial, popup and app relay ' + failure + ' without another reservation', async t => {
   const webTimers = [];
   const timeouts = [];
   const createTimeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', ms => {
     timeouts.push(ms);
     // No real wait. The provider stub observes the same reason as expiry.
-    return ms === 90_000 ? AbortSignal.abort(new DOMException('Expired','TimeoutError')) : createTimeout(ms);
+    return failure === 'timeout' && ms === 90_000
+      ? AbortSignal.abort(new DOMException('Expired','TimeoutError')) : createTimeout(ms);
   });
-  const {dispatch, calls, entries, rows} = await fixture([], init => init.signal.throwIfAborted());
+  const {dispatch, calls, entries, rows} = await fixture([], init => {
+    init.signal.throwIfAborted();
+    return Response.json({error:{code:'invalid_api_key', message:'private-info'}},{status:401});
+  });
   rows.set('reserved', ['1','2','3'].map(d => ({file:d.repeat(64), attempt:d.repeat(64)})));
   const page = Object.assign(new EventTarget(), {
     crypto, setInterval, clearInterval, clearTimeout,
@@ -302,9 +410,14 @@ test('compiled trial, popup and app negotiate 90/105/110 seconds and relay a tim
   const handle = await login;
   const request = client.extract(new File([png],'test.png',{type:'image/png'}),handle,crypto.randomUUID());
   await assert.rejects(request, error => {
-    assert.equal(error.diagnostic.status,504);
+    assert.equal(error.diagnostic.status,failure === '401' ? 502 : 504);
     assert.equal(error.diagnostic.phase,'upstream');
-    assert.equal(error.diagnostic.code,'extraction_timeout');
+    assert.equal(error.diagnostic.code,failure === '401' ? 'extraction_invalid_key' : 'extraction_timeout');
+    if (failure === '401') {
+      assert.equal(error.diagnostic.providerStatus,401);
+      assert.match(error.message,/chave do ensaio é inválida/iu);
+      assert.doesNotMatch(error.message + JSON.stringify(error.diagnostic),/private-info|invalid_api_key|sessão|Bearer/iu);
+    }
     assert.equal(error.diagnostic.attempt,'reserved');
     assert(Number.isSafeInteger(error.diagnostic.bridgeMs));
     assert(Number.isSafeInteger(error.diagnostic.upstreamMs));
@@ -316,6 +429,7 @@ test('compiled trial, popup and app negotiate 90/105/110 seconds and relay a tim
   assert.equal(calls.length,1);
   assert.equal(entries.get('daily').total,1);
 });
+}
 
 test('incomplete, truncated, malformed, busy and lost responses retain safe codes without details or retry', async () => {
   for (const [provider,code] of [

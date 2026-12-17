@@ -821,10 +821,10 @@ async function analyze(event, retryFiles) {
         else groups.set(id, []);
         groups.get(id).push(file);
       } catch (error) {
-        timing?.failed(file);
+        const diagnostic = {code:'invalid_image',phase:'read',attempt:'not_sent'};
+        timing?.failed(file, diagnostic);
         failures.set(file, { files: [file], message: error.message });
-        if (desktop) desktopFiles.put([file], { phase:'failed', message:error.message,
-          diagnostic:{code:'invalid_image',phase:'read',attempt:'not_sent'} });
+        if (desktop) desktopFiles.put([file], { phase:'failed', message:error.message, diagnostic });
       }
     }
     const queue = [...groups];
@@ -883,10 +883,10 @@ async function analyze(event, retryFiles) {
         ready.set(id, { document, files: copies, ...(timing && {file}) });
         if (entry) entry.phase = document.manual ? 'manual' : 'completed';
       } catch (error) {
-        timing?.failed(file);
         const attempt = state.guideAttempts.get(id);
         if (entry) {
           const diagnostic = error.diagnostic ?? attempt?.diagnostic ?? { code:'unavailable', phase:'guard', attempt:'blocked' };
+          timing?.failed(file, diagnostic);
           const retryable = diagnostic.attempt === 'not_sent' && !attempt?.unavailable;
           const message = diagnostic.attempt === 'unknown'
             ? 'Leitura não confirmada. A faturação é incerta. Confira a fotografia manualmente.' : error.message;
@@ -988,11 +988,12 @@ async function analyze(event, retryFiles) {
           counts.reused++;
           continue;
         }
-        timing?.failed(copies[0]);
         const previous = state.guideAttempts.get(id);
+        const diagnostic = previous?.diagnostic ?? (timing && error.diagnostic)
+          ?? {code:'authentication', phase:'auth', attempt:'not_sent', durationMs:Math.round(loginMs)};
+        timing?.failed(copies[0], diagnostic);
         desktopFiles.put(copies, {id, phase:'failed', message:previous?.unavailable ?? status,
-          retryable:Boolean(id && !previous?.unavailable && !previous?.completedAt),
-          diagnostic:previous?.diagnostic ?? {code:'authentication', phase:'auth', attempt:'not_sent', durationMs:Math.round(loginMs)}});
+          retryable:Boolean(id && !previous?.unavailable && !previous?.completedAt), diagnostic});
         counts.failed++;
       }
     }
