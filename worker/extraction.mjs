@@ -488,13 +488,13 @@ function parseDocument(responseBody, expectedPages, schema, preserve) {
 }
 
 export async function extractDocument({ id, name, bytes, mimeType }, {
-  apiKey, fetcher = fetch, signal, desktop = false, trial = false, trialEffort, trialResponse,
+  apiKey, fetcher = fetch, signal, desktop = false, trial = false, optimized = trial, trialEffort, trialResponse,
 } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) {
     throw new ExtractionError(503, 'extraction_unavailable', 'A leitura automática está indisponível.');
   }
   const expectedPages = await documentPageCount(bytes, mimeType);
-  const compact = desktop && trial;
+  const compact = desktop && optimized;
   const schema = compact ? compactSchema : desktop ? desktopSchema : extractionSchema;
   const request = {
     model: EXTRACTION_MODEL,

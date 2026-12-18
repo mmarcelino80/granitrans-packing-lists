@@ -254,10 +254,9 @@ class DesktopFileTests(unittest.TestCase):
 
     def test_only_a_confirmed_unsent_file_can_be_retried(self):
         self.analyze("not_sent")
-        retry = self.failed.locator(".retry-entry")
-        self.confirm(retry, False)
+        expect(self.failed.locator(".retry-entry:visible")).to_have_count(0)
         self.assertEqual(self.page.evaluate("probe.requests"), NAMES)
-        self.confirm(retry, True)
+        self.page.locator("#analyze-guides").click()
         expect(self.page.locator("body")).to_have_attribute("data-requests", "4")
         self.release(1)
         expect(self.page.locator("body")).to_have_attribute("data-finished", "2")

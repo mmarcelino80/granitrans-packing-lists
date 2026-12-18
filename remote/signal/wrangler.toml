@@ -4,12 +4,12 @@ compatibility_date = "2026-11-19"
 workers_dev = true
 preview_urls = false
 
-# Do not deploy before protecting /pc and /pc/* with Cloudflare Access.
-# A separate Access audience, issuer and account allowlist are required.
+# Production serves /phone only. Desktop authorization is on the existing Access Worker.
 [build]
 command = "node build.mjs"
 
 [vars]
+PHONE_ONLY = "true"
 APP_ORIGIN = "https://mmarcelino80.github.io"
 SIGNAL_ORIGIN = "https://granitrans-camera.mmarcelino-pt.workers.dev"
 
@@ -25,5 +25,5 @@ new_sqlite_classes = ["Room"]
 # Independent keys for IP and per-location admission. Confirm namespace before release.
 [[ratelimits]]
 name = "LIMIT"
-namespace_id = "64031"
+namespace_id = "64040"
 simple = { limit = 30, period = 60 }

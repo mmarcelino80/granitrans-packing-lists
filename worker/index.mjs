@@ -1,3 +1,4 @@
+import {bridge as cameraBridge} from '../remote/signal/popup.mjs';
 import { ExtractionError, TRIAL_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, extractDocument, readDocument } from './extraction.mjs';
 import { SecurityError, accessLogin, authenticate, authenticateAccess, reserveQuota } from './security.mjs';
 
@@ -94,6 +95,20 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialSta
     const origin = pathname === '/extract' && suppliedOrigin === configuredOrigin ? configuredOrigin : null;
 
     try {
+      // Only the production Access origin can create desktop rooms. Never
+      // forward a credential, customer identifier or document to the Room.
+      if ((pathname === '/pc' || pathname === '/pc/socket') && env.CAMERA_ROOM && !trialStage) {
+        const socket = pathname === '/pc/socket';
+        if (request.method !== 'GET' || url.search || request.headers.has('Sec-WebSocket-Protocol')
+            || socket !== (request.headers.get('Upgrade')?.toLowerCase() === 'websocket')
+            || (socket && suppliedOrigin !== workerOrigin)) return new Response(null, {status:403});
+        await authenticateAccess(request, env, accessDependencies);
+        if (!socket) return cameraBridge(configuredOrigin, workerOrigin);
+        const rooms = env.CAMERA_ROOM;
+        return rooms.get(rooms.idFromName('rendezvous-v1')).fetch('https://room.invalid/pc', {
+          headers:{Upgrade:'websocket'},
+        });
+      }
       if (pathname === '/auth') {
         if (request.method !== 'GET') return reply({ error: 'Método não permitido.' }, 405, null, { Allow: 'GET' });
         return await accessLogin(request, env, accessDependencies);
@@ -134,9 +149,9 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialSta
       trialStage?.('prepare');
       const desktop = suppliedOrigin === workerOrigin && request.headers.get('X-Guide-Layout') === 'desktop';
       const trial = desktop && Boolean(trialStage);
-      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(trial ? TRIAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS)]);
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(desktop ? TRIAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS)]);
       const document = await extractDocument({ ...file, id, name }, {
-        apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop, trial, trialResponse, trialEffort:trial ? trialEffort : undefined,
+        apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop, optimized: desktop, trial, trialResponse, trialEffort:trial ? trialEffort : undefined,
       });
       return reply({ documents: [document] }, 200, origin);
     } catch (error) {

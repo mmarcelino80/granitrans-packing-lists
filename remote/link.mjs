@@ -1,6 +1,9 @@
 // The PC authorizes a short-lived room in a first-party Access window. Only
 // encrypted, data-only SDP crosses that window. Files use the ordered SCTP channel.
 const service = 'https://granitrans-camera.mmarcelino-pt.workers.dev';
+// Preview packages point both roles at their own isolated endpoint.
+const pcService = new URL(service).hostname.split('.')[0] === 'granitrans-camera'
+  ? service.replace('granitrans-camera.', 'granitrans-packing-list-extraction.') : service;
 const enc = new TextEncoder();
 const hex = data => Array.from(new Uint8Array(data), b => b.toString(16).padStart(2, '0')).join('');
 const bytes = value => Uint8Array.from(value.match(/../g), v => parseInt(v, 16));
@@ -34,7 +37,7 @@ export function connect({popup, ticket, onInvite, onPairing, onOpen, onEnd}) {
   let stopped = false, connected = false, started = false, sent = false, received = false;
   let deadline = Date.now() + qrLifetime;
   const fail = () => stop(connectionError);
-  const post = data => popup.postMessage(data, service);
+  const post = data => popup.postMessage(data, pcService);
 
   function releaseSignal() {
     clearInterval(watchdog);
@@ -154,7 +157,7 @@ export function connect({popup, ticket, onInvite, onPairing, onOpen, onEnd}) {
     } catch { fail(); }
   }
   function fromPopup(event) {
-    if (event.origin !== service || event.source !== popup || connected) return;
+    if (event.origin !== pcService || event.source !== popup || connected) return;
     if (event.data === 'authorize' && !room && check()) {
       post('start');
       return;
@@ -178,7 +181,7 @@ export function connect({popup, ticket, onInvite, onPairing, onOpen, onEnd}) {
     peer.onicecandidate = event => { if (!event.candidate) sendDescription(); };
     if (desktop) {
       setup(peer.createDataChannel('guides', {ordered:true}));
-      popup.location.replace(service + '/pc');
+      popup.location.replace(pcService + '/pc');
       watchdog = setInterval(() => {
         if (popup.closed && !(sent && received)) stop('Janela de autorização fechada.');
       }, 500);

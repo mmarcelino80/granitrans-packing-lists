@@ -126,10 +126,10 @@ export default {
       equal(body.store, false, 'store');
       equal(body.text.format.schema.required.includes('guideNumber'), true, 'desktop schema');
       const row = body.text.format.schema.properties.pages.items.properties.lines.items;
-      equal(row.required.includes('articleCode'), true, 'desktop article code');
+      equal(row.required.includes('a'), true, 'desktop article code');
       return syntheticResponse({
         guideNumber: 'GT 00001/26', loadingWarehouse: 'Penafiel', unloadingWarehouse: 'Negrais', index: 1, articleCode: '00a-O1',
-      }, true);
+      }, true, true);
     });
     const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==');
     const send = (requestId) => handler(new Request(env.WORKER_ORIGIN + '/extract', {

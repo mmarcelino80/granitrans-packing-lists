@@ -152,7 +152,7 @@ function manualSheet(file, draft, confirm) {
 
 // File objects, rather than request completion order, identify UI entries.
 // Identical attachments share one record and one manual correction.
-export function createDesktopFiles({ state, logistics, retry, redraw, reviewing }) {
+export function createDesktopFiles({ state, logistics, redraw }) {
   const entries = new WeakMap();
   const get = file => entries.get(file);
   function put(files, changes) {
@@ -199,13 +199,6 @@ export function createDesktopFiles({ state, logistics, retry, redraw, reviewing 
     if (failed || review?.manual) {
       meta.append(button('manual-entry', review?.manual ? 'Rever transcrição' : entry.proposal
         ? 'Conferir transcrição' : 'Introduzir manualmente', () => manual(file, entry)));
-    }
-    if (failed && !reviewing && entry.retryable) {
-      meta.append(button('retry-entry', 'Analisar só este ficheiro', event => {
-        if (!event.isTrusted || state.analyzing || !window.confirm(
-          'Analisar novamente apenas ' + file.name + '? Esta operação pode ser faturada e consumir quota.')) return;
-        retry(event, state.guides.filter(f => get(f) === entry));
-      }));
     }
     if (entry.diagnostic && failed) {
       const d = entry.diagnostic;

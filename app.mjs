@@ -729,16 +729,16 @@ async function fileId(file) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function analyze(event, retryFiles) {
+async function analyze(event) {
   const started = performance.now();
   if (reviewing || !extractionClient || state.demo || state.analyzing || receivingPhoto
     || (state.review && !state.failedAnalysis) || !state.guides.length) return;
   const desktop = Boolean(logistics) && !small.matches;
-  if (retryFiles && (!desktop || !event.isTrusted || !retryFiles.every(f => desktopFiles.get(f)?.retryable))) return;
-  const files = retryFiles ?? state.guides.filter(file => {
+  if (desktop && (!event.isTrusted || event.currentTarget !== ui['analyze-guides'])) return;
+  const files = state.guides.filter(file => {
     const entry = desktopFiles?.get(file);
     return !['failed', 'manual'].includes(entry?.phase)
-      || (secureTrial && entry.phase === 'failed' && entry.retryable);
+      || (desktop && entry.phase === 'failed' && entry.retryable);
   });
   if (!files.length) {
     setMessage(ui['analysis-status'], 'Confira os ficheiros com falha. Não foi feito outro pedido.');
@@ -746,7 +746,7 @@ async function analyze(event, retryFiles) {
   }
   if (extractionConfig.cameraTrial) {
     if (!event.isTrusted || !extractionConfig.analysisEnabled || small.matches) return;
-    if (secureTrial && (!trial || !desktop || retryFiles || event.currentTarget !== ui['analyze-guides'])) return;
+    if (secureTrial && (!trial || !desktop || event.currentTarget !== ui['analyze-guides'])) return;
     if (extractionConfig.lowTrial && (!secureTrial || !trial.accepts(files) || catalog?.articles?.size !== 10375)) {
       setMessage(ui['analysis-status'], 'Confirme o catálogo local de 10 375 artigos, os três originais e a autorização do ensaio 4.');
       return;
@@ -878,6 +878,9 @@ async function analyze(event, retryFiles) {
           }
           state.guideAttempts.set(id, attempt);
           const sent = performance.now();
+          const qr = desktop && extractionConfig.localGuideQR
+            ? import('./guide-qr.mjs').then(async mod => ({mod,numbers:await mod.scanGuide(file)})).catch(()=>null)
+            : null;
           timing?.sent();
           try {
             document = await extractionClient.extract(file, token, attempt.id, ms => { upstreamMs[index] = ms; },
@@ -887,6 +890,10 @@ async function analyze(event, retryFiles) {
             timing?.received(file, timings[index], entry?.diagnostic);
           }
           if (document?.id !== id) throw new Error('A resposta não corresponde à guia selecionada.');
+          if (qr) {
+            const result = await qr;
+            if (result) document = result.mod.reconcileQR(document,result.numbers);
+          }
           state.completedGuides.set(id, document);
           if (desktop && copies.some(selected)) counts.durations.push(timings[index]);
           // A narrow window can later switch to desktop and discard the cached result.
@@ -1137,8 +1144,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   }), renderGuides);
   // A retry that never left this browser still requires the main analysis
   // button and a fresh choice of trial round, never an inline retry action.
-  desktopFiles = createDesktopFiles({state, logistics, retry:analyze, redraw:renderGuides,
-    reviewing: reviewing || secureTrial});
+  desktopFiles = createDesktopFiles({state, logistics, redraw:renderGuides});
   const cameraButton = ui['remote-camera'];
   cameraButton.hidden = small.matches;
   small.addEventListener('change', () => {
@@ -1243,6 +1249,10 @@ function prepareTrialReview() {
             attempt:document ? 'completed' : 'reserved', phase:document ? 'complete' : 'upstream'}});
         if (document) {
           completed.push({document, files:[file]});
+          if (qr) {
+            const result = await qr;
+            if (result) document = result.mod.reconcileQR(document,result.numbers);
+          }
           state.completedGuides.set(id, document);
           if (Number.isFinite(requestMs)) durations.push(requestMs);
         }

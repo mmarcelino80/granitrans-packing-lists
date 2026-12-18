@@ -1,3 +1,14 @@
+## Configuração de produção
+
+O Worker de sinalização publica apenas /phone (PHONE_ONLY) e aloja o
+Durable Object Room. /pc e /pc/socket usam o domínio protegido do Worker
+de leitura, que verifica Access e a lista de contas, e encaminha apenas
+o upgrade interno para CAMERA_ROOM (Room no script granitrans-camera).
+Não se transmitem credenciais nem imagens ao coordenador. O fluxo de
+origem única descrito abaixo permanece no simulador local e nas cópias
+temporárias anteriores. O pacote de produção deve manter a associação
+externa CAMERA_ROOM sem alterar USAGE_QUOTA ou as migrações.
+
 # Câmara remota · sinalização da v0.4.0
 
 A sinalização continua separada da análise. Este diretório contém código para revisão e para um ensaio em loopback. A publicação requer autorização expressa. O ficheiro de configuração versionado não contém os parâmetros privados do Access e não permite criar sessões por si só.

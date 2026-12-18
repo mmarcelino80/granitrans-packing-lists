@@ -64,7 +64,7 @@ export async function createFixture() {
         rejectSecond = false;
         return new Response(null, { status: 500 });
       }
-      return syntheticResponse(file, request.text.format.schema.required.includes('guideNumber'));
+      return syntheticResponse(file, request.text.format.schema.required.includes('guideNumber'), Boolean(request.text.format.schema.$defs));
     } finally {
       stats.active--;
       stats.completed.push(index);

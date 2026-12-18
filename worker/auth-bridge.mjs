@@ -134,7 +134,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
     const type = /\.jpe?g$/iu.test(file.name) ? 'image/jpeg' : /\.png$/iu.test(file.name) ? 'image/png'
       : /\.pdf$/iu.test(file.name) ? 'application/pdf' : 'application/octet-stream';
     processing.add(key);
-    const signal = AbortSignal.timeout(timed ? 105_000 : 54_000);
+    const signal = AbortSignal.timeout(event.data.desktop === true ? 105_000 : 54_000);
     try {
       const response = await fetch('/extract', {
         method: 'POST',

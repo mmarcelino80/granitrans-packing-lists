@@ -299,7 +299,7 @@ export function createExtractionClient(workerUrl, page = window) {
     let reply;
     try {
       reply = await waitForMessage(bridge, {
-        duration: trial ? TRIAL_TIMEOUT : EXTRACTION_TIMEOUT,
+        duration: bridge.desktop ? TRIAL_TIMEOUT : EXTRACTION_TIMEOUT,
         failureMessage: trial ? 'A comunicação foi interrompida. Faturação por confirmar.' : UNKNOWN_RESULT,
         accepts: (data) => data.type === 'granitrans:result' && data.requestId === requestId,
         send: () => bridge.popup.postMessage({

@@ -73,7 +73,7 @@ function reviewChoices(result, sources, overrides, details, busy, apply) {
           value => apply(id, { destinations: { ...values.destinations, [location]: value || undefined } }));
       }
       const codes = row.codeSuggestions;
-      if (!codes?.length) continue;
+      if (!codes?.length || (codes.length === 1 && row.catalogMatch === 'matched' && row.catalogCode)) continue;
       const selected = codes.includes(values.articleCodes?.[location]) ? values.articleCodes[location] : undefined;
       const key = JSON.stringify([row.description, row.reference, row.thickness, row.finish, codes, selected]);
       if (!suggestions.has(key)) suggestions.set(key, { description: row.description, codes, selected, lines: [], optional:true });

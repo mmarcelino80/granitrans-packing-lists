@@ -18,6 +18,7 @@ function origin(value) {
 async function serve(request, env) {
   const url = new URL(request.url);
   const phone = url.pathname === '/phone';
+  if (!phone && env.PHONE_ONLY === 'true') return deny();
   const page = url.pathname === '/pc';
   const socket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
   if (!origin(env.APP_ORIGIN) || !origin(env.SIGNAL_ORIGIN)) return deny(503);

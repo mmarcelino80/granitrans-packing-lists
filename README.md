@@ -1,5 +1,7 @@
 # Granitrans — Packing List
 
+[Desktop v0.4.0 · Câmara Remota, QR local e operação](docs/desktop-v040.md)
+
 Aplicação de logística interna da Granitrans para Portugal, Espanha e França. Permite preparar, conferir e exportar uma packing list por descarga física.
 
 ## Instalar no Windows

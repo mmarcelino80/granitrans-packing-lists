@@ -47,7 +47,7 @@ export function quotaBinding(options, initial = []) {
   return { entries, binding };
 }
 
-export function syntheticResponse({ guideNumber, loadingWarehouse, unloadingWarehouse, index, articleCode = null }, desktop) {
+export function syntheticResponse({ guideNumber, loadingWarehouse, unloadingWarehouse, index, articleCode = null }, desktop, compact = false) {
   const document = {
     ...(desktop ? { guideNumber } : {}),
     loadingWarehouse, unloadingWarehouse, loadingDate: '2026-12-10', totals: [], issues: [],
@@ -61,6 +61,14 @@ export function syntheticResponse({ guideNumber, loadingWarehouse, unloadingWare
       }],
     }],
   };
+  if (desktop && compact) {
+    const page = document.pages[0];
+    const [line] = page.lines;
+    page.printedPage = page.printedPageCount = null;
+    page.lines = [{q:line.quantity,u:line.unit,d:line.description,m:line.commercialName,t:line.thickness,
+      f:line.finish,r:line.reference,c:line.client,w:line.destination,l:line.unloadingLocation,
+      n:line.notes,i:[],a:line.articleCode}];
+  }
   return Response.json({
     status: 'completed',
     output: [{ type: 'message', role: 'assistant', status: 'completed',

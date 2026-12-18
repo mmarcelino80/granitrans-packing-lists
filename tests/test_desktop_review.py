@@ -109,13 +109,12 @@ class DesktopReviewTests(unittest.TestCase):
         expect(self.page.locator("h3")).to_have_text("PACKING LIST - Descarga em Coimbra")
         expect(self.editor).to_have_value(re.compile(r"De BRAGA[\s\S]+Para Paris:"))
         code = self.page.get_by_label(re.compile("Código do catálogo"))
-        if not code.is_visible():
-            self.page.locator(".guide-numbers summary").click()
-        code.select_option("000013")
+        expect(code).to_have_count(0)  # Unique local recovery requires no confirmation.
         self.assertNotIn("000013", self.editor.input_value())
         expect(self.approve).to_be_enabled()
         self.approve.click()
-        self.page.locator(".guide-numbers summary").click()
+        if not site.is_visible():
+            self.page.locator(".guide-numbers summary").click()
         site.select_option("Negrais")
         expect(self.page.locator("h3")).to_have_text("PACKING LIST - Descarga em Negrais")
         expect(self.approve).to_be_enabled()

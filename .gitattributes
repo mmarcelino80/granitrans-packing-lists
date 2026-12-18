@@ -1,2 +1,4 @@
 # Keep the vendored PDF.js distribution byte-identical across checkouts.
 assets/pdfjs/** -text -diff
+assets/zxing_reader.wasm binary
+assets/zxing-reader.js -text -diff

@@ -153,7 +153,7 @@ test('desktop leaves the window open if identity is lost or the last exchange is
     const client = createExtractionClient(origin, window.page);
     const { popup, handle } = await login(client, window, { desktop: true });
     const request = client.extract(guide, handle, attempt);
-    if (status === null) window.fireTimer(55_000);
+    if (status === null) window.fireTimer(110_000);
     else window.result(popup, status, response);
     await assert.rejects(request);
     client.finish(handle);

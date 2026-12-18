@@ -291,6 +291,11 @@ function reconcileSheets(group) {
     if (!families.has(key)) families.set(key, { pages: [], totals: new Map() });
     const family = families.get(key);
     for (const total of guide.totals) {
+      // A file containing one photographed sheet may repeat the printed
+      // page subtotal at the root. Validate that subtotal on its own page.
+      if (guide.pages.length === 1 && total.scope === 'document'
+          && guide.pages[0].totals.some(t => t.scope === 'page' && t.unit === total.unit
+            && t.quantity === total.quantity && t.destination === total.destination)) continue;
       family.totals.set(JSON.stringify([total.scope, total.destination, total.quantity, total.unit]), total);
     }
     for (const page of guide.pages) {
@@ -357,6 +362,8 @@ function desktopHeaders(documents, overrides, corrections) {
     const guide = desktopHeader(original, overrides?.get(original.id) ?? {}, corrections);
     headers.set(original, guide);
     const no = guide.guideNumber;
+    if (original.qrNote && !corrections?.has(original.id)) guide.qrNote = original.qrNote;
+    else delete guide.qrNote;
     if (!validGuideNumber(no) || disputedField(guide, 'guideNumber') ||
         /…|\.{2,}|[*#]|[/.-]\s*$|(?:incomplet|parcial|ilegível)/iu.test(no)) {
       guide.guideNumber = null;
@@ -380,6 +387,11 @@ function desktopHeaders(documents, overrides, corrections) {
           .flatMap(item => item.issues.filter(i => i.field === field));
         if (issues.some(i => i.reason === 'conflicting' || /contradi|diverg|conflit/iu.test(i.detail))) {
           unsafe = true;
+        } else if (field !== 'loadingDate' && normalized(value) === 'logistica e produc'
+            && issues.every(i => ['illegible','ambiguous','missing'].includes(i.reason)
+              && !/\bou\b|rasur|outra leitura|inconsist/iu.test(i.detail))) {
+          // A fragment never supplies evidence for another sheet.
+          missing.push(guide);
         } else if (canonical && !issues.length) {
           if (!known.has(canonical)) known.set(canonical, guide);
         } else if (!clean(value) && issues.every(i => ['missing','illegible'].includes(i.reason) ||
@@ -387,6 +399,7 @@ function desktopHeaders(documents, overrides, corrections) {
           missing.push(guide);
         } else unsafe = true;
       }
+      if (missing.some(g => clean(g[field])) && !known.has('Logística')) unsafe = true;
       if (known.size > 1 || unsafe) conflicts.push([field, label]);
       if (known.size === 1 && !unsafe) {
         const donor = known.values().next().value;
@@ -448,6 +461,8 @@ export function organizeGuides(documents, {
     }
     const { warnings } = group;
     const previousWarnings = warnings.length;
+    if (!mobile && guide.qrNote) warnings.push(tag(guide.qrNote +
+      ' QR: ' + guide.qrNumbers.join(', ') + ' · leitura: ' + (guide.printedReading || '—')));
     if (!mobile && guide.headerConflicts) {
       for (const [field, label] of guide.headerConflicts) {
         warnings.push(tag('Informação divergente ou incerta na mesma guia (' + label + '). Confira as folhas.'));
