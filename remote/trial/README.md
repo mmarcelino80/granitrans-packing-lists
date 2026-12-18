@@ -86,3 +86,21 @@ O ensaio desktop usa chaves curtas por linha e partilha as definições dos avis
 O teste sintético mede os bytes UTF-8 do esquema e das instruções antes e depois. Só chamadas reais autorizadas poderão quantificar tokens, precisão e latência. O modelo `gpt-6-luna`, esforço `medium`, detalhe original, limite de 12 000 tokens e `store: false` mantêm-se. O prefixo das instruções e o esquema são estáveis para permitir eventual reaproveitamento pelo fornecedor, sem configurar retenção adicional.
 
 Num ensaio futuro autorizado, comparar primeiro a leitura compacta com a referência conferida e depois alterar um único fator por vez. Avaliar o esforço `low` separadamente de uma cópia redimensionada, conservando o original. Comparar números e folhas, códigos com zeros, quantidades e unidades, discrepâncias nas origens e destinos, referências, clientes, tratamentos, avisos e reconciliação. Rejeitar uma alternativa mais rápida que perca informação. Usar apenas os tempos individuais e do lote para comparar desempenho, sem somar pedidos paralelos nem repetir uma reserva anterior.
+
+## Comparação isolada com low
+
+O pacote normal mantém medium. Apenas a compilação privada com
+`bundle({lowTrial})` aceita o cabeçalho 4-low. O manifesto privado associa
+os três nomes ao SHA-256 de `file:` seguido do SHA-256 hexadecimal dos bytes,
+e synthetic à impressão da amostra anterior. O cliente recebe em
+extraction-config.mjs um objeto lowTrial separado, com SHA-256 de
+`low:<nome>:<sha256>`. Usar apenas no par temporário de ensaio. Nunca
+versionar os manifestos ou os pacotes resultantes.
+
+O Worker verifica os dez registos anteriores na mesma transação que reserva
+cada original uma vez. Mantêm-se as quotas diárias independentes. Em caso
+de falha não apagar reservas nem repetir automaticamente. A conferência
+privada inclui os campos validados antes da expansão e as projeções locais.
+Contém dados comerciais e deve ficar fora do Git. As medições numéricas
+são um ficheiro separado. A estimativa em USD usa por milhão 0,10 de entrada
+normal, 0,01 em cache e 0,50 de saída, incluindo o raciocínio.

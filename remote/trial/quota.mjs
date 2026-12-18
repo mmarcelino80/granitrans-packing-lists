@@ -3,6 +3,7 @@ import {SecurityError, reserveQuota as reserveDaily} from '../../worker/security
 export * from '../../worker/security.mjs';
 
 export const permit = Symbol('per-request trial permit');
+export const manifest = typeof __LOW_MANIFEST__ === 'undefined' ? null : __LOW_MANIFEST__;
 const ledger = 'trial-v040';
 const key = 'reserved';
 const secondKey = 'reserved-v040-round-2';
@@ -19,6 +20,28 @@ function valid(entry) {
 
 // This object has no public route. Store only fingerprints, never image bytes,
 // file names, email, keys, or the document returned by the provider.
+async function reserveLow(tx, first, second, {file, attempt, round, compare, name}) {
+  if (round !== '2' || !compare || !/^00[123]\.jpeg$/u.test(name) || manifest[name] !== file) return 422;
+  const sample = await tx.get('v040-synthetic-december-once');
+  const third = await tx.get('v040-round3-originals');
+  const slot = 'v040-round4-low';
+  const stored = await tx.get(slot);
+  const low = stored === undefined ? [] : stored;
+  const originals = [manifest['001.jpeg'], manifest['002.jpeg'], manifest['003.jpeg']];
+  if (!valid(sample) || sample.file !== manifest.synthetic) return 503;
+  for (const list of [first, second, third, low]) {
+    if (!Array.isArray(list) || (list === low ? list.length > 3 : list.length !== 3)
+        || !list.every(r => valid(r) && originals.includes(r.file))
+        || new Set(list.map(r => r.file)).size !== list.length) return 503;
+  }
+  const history = [...first, ...second, sample, ...third, ...low];
+  const attempts = new Set(history.map(r => r.attempt));
+  if (attempts.size !== history.length) return 503;
+  if (attempts.has(attempt) || low.some(r => r.file === file)) return 409;
+  await tx.put(slot, [...low, {file, attempt}]);
+  return 204;
+}
+
 export class TrialLimit {
   constructor(state) {
     this.storage = state.storage;
@@ -44,6 +67,7 @@ export class TrialLimit {
           || new Set(list.map(r => r.file)).size !== list.length
           || new Set(list.map(r => r.attempt)).size !== list.length) return 503;
       }
+      if (manifest) return reserveLow(tx, first, second, entry);
       if (round === '1' && second.length) return 503;
       if (round === '2') {
         // Never bootstrap a new ledger or accept an old attempt under a
@@ -79,7 +103,7 @@ export async function reserveQuota(env, email, ids) {
     const reply = await trial.fetch('https://trial.internal/reserve', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({
-        round:ticket.round, compare:ticket.compare,
+        name:ticket.name, round:ticket.round, compare:ticket.compare,
         file:await fingerprint('file:' + ids.documentId),
         attempt:await fingerprint('attempt:' + ids.requestId),
       }),

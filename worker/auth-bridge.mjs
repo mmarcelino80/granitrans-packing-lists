@@ -114,7 +114,7 @@ export const authBridgeScript = String.raw`async function startAuthBridge({ targ
     const started = timed ? performance.now() : 0;
     let responseHeadersMs;
     const round = event.data.trialRound;
-    const trialHeaders = timed && (round === 2 || round === '2-compare') ? { 'X-Guide-Trial': String(round) } : {};
+    const trialHeaders = timed && (round === 2 || round === '2-compare' || round === '4-low') ? { 'X-Guide-Trial': String(round) } : {};
     const result = (status, body) => notify({
       type: 'granitrans:result', requestId, status, result: body,
       ...(timed ? { bridgeMs: Math.round(performance.now() - started), responseHeadersMs } : {}),

@@ -3,7 +3,7 @@
 import { combinedLabel, warehouseInfo } from './worker/warehouses.mjs';
 
 const marker = /(?<![\p{L}\d_])(?:(?:destino(?:\s+final)?|destination(?:\s+finale?)?)\b(?:\s*[.:=/–—-]+\s*|\s+)|para\s*[:=]\s*)/giu;
-const article = /^([\p{L}\p{M}]+)(?:[ \t]*[/.,;|–—-][ \t]*([\p{L}\p{M}]+))?/u;
+const article = /^(log[ií]stica\s+e\s+produ[cç][aã]o|[\p{L}\p{M}]+)(?:[ \t]*[/.,;|–—-][ \t]*([\p{L}\p{M}]+))?/iu;
 const nextField = /^(?:stock|encomenda|comm?ande|pedido|client(?:e)?|quant(?:idade)?|qnt|lote|obs|para|destino|destination|escovar|riscada|partida|acabamento|chapa|granito|palete|cavalete|espessura)\b/iu;
 const france = /^fran[çc]a$/iu;
 const trim = (s) => s.trim().replace(/^[\s,;:/|.–—-]+|[\s,;:/|.–—-]+$/gu, '');
@@ -29,7 +29,7 @@ function readTarget(value) {
 
 const registryWords = new Set([
   'o a os as ao aos de da do das dos em na no nas nos um uma como mas esta foi e local carga descarga destino final',
-  'localidade designacao mealhada indicada indicado nao consta corresponde pertence figura faz parte fora integra lista',
+  'localidade designacao logistica producao mealhada indicada indicado nao consta corresponde pertence figura faz parte fora integra lista',
   'oficial oficiais registo armazem armazens conhecidos desconhecido desconhecida conhecido conhecida granitrans',
   'identificado identificada identificados reconhecido reconhecida reconhecidos incluido incluida incluidos',
   'fornecido fornecida fornecidos permitido permitida permitidos valido valida validos listado listada listados',
@@ -39,12 +39,12 @@ const registryWords = new Set([
 // mismatch is resolved here, never a choice between two readings or a damaged
 // field. Source values and all original notices stay on the cached document.
 export function resolvedLocality(value, issue) {
-  if (issue.reason !== 'ambiguous' || !/^\s*mealhada[.]?\s*$/iu.test(value)) return false;
+  if (issue.reason !== 'ambiguous' || !/^\s*(?:mealhada|log[ií]stica(?:\s+e\s+produ[cç][aã]o)?)[.]?\s*$/iu.test(value)) return false;
   const detail = (issue.detail ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[«»'"“”.,:]/gu, ' ').trim().replace(/\s+/gu, ' ');
   // The field itself identifies the locality. A notice need not repeat
   // its name, but it must describe a registry mismatch and nothing else.
-  if (!/\b(?:mealhada|lista|registo|armaze(?:m|ns))\b/u.test(detail)) return false;
+  if (!/\b(?:mealhada|logistica|lista|registo|armaze(?:m|ns))\b/u.test(detail)) return false;
   const absent = /\b(?:nao (?:consta|corresponde|pertence|figura|esta|foi|e|faz parte|integra|incluid[ao]|reconhecid[ao]|identificad[ao]|listad[ao])|fora d[ao]|desconhecid[ao])\b/u;
   return absent.test(detail) && detail.split(' ').every((word) => registryWords.has(word));
 }

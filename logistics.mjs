@@ -215,16 +215,27 @@ function desktopHeader(source, override, corrections) {
     if ((issue.field === 'printedPage' && first) || (issue.field === 'printedPageCount' && count)) return false;
     if (Object.hasOwn(values, issue.field)) return false;
     if (issue.field !== 'loadingWarehouse' && issue.field !== 'unloadingWarehouse') return true;
+    // Preserve independent reading problems. A fully identified logistics alias
+    // with an obscured suffix is usable, but retain the notice for inspection.
+    if (normalized(source[issue.field]) === 'logistica e producao'
+        && ['ambiguous', 'illegible'].includes(issue.reason)
+        && /(?:encobert|cortad|tapad)/iu.test(issue.detail)
+        && /log[ií]stica\s+e\s+produ/iu.test(issue.detail)
+        && !/\bou\b|conflit|contradi|diverg|rasur|outra leitura|inconsist/iu.test(issue.detail)) {
+      (values.readingNotes ??= []).push(issue);
+      return false;
+    }
     return !resolvedLocality(source[issue.field], issue);
   });
   return {
-    ...source, ...values, issues: review(source),
+    ...source, issues: review(source),
     pages: source.pages.map((page, index) => ({
       ...page, issues: review(page),
       printedPage: override.sheetNumber === null ? null : first ? first + index : page.printedPage,
       printedPageCount: override.sheetCount === null ? null : count ?? page.printedPageCount,
       lines: page.lines.map((line) => ({ ...line, issues: review(line) })),
     })),
+    ...values,
   };
 }
 
@@ -337,19 +348,84 @@ function reconcileSheets(group) {
   group.sheets = [...new Set([...slots, ...group.documents].map(({ sheet }) => sheet))];
 }
 
+// Use only complete, unambiguous identifiers. Never borrow movement fields.
+function desktopHeaders(documents, overrides, corrections) {
+  const headers = new Map(), families = new Map(), ids = new Set();
+  for (const original of documents) {
+    if (original.id && ids.has(original.id)) continue;
+    ids.add(original.id);
+    const guide = desktopHeader(original, overrides?.get(original.id) ?? {}, corrections);
+    headers.set(original, guide);
+    const no = guide.guideNumber;
+    if (!validGuideNumber(no) || disputedField(guide, 'guideNumber') ||
+        /…|\.{2,}|[*#]|[/.-]\s*$|(?:incomplet|parcial|ilegível)/iu.test(no)) {
+      guide.guideNumber = null;
+      continue;
+    }
+    if (!families.has(no)) families.set(no, []);
+    families.get(no).push(guide);
+  }
+  for (const family of families.values()) {
+    if (family.length < 2) continue;
+    const proposals = [];
+    const conflicts = [];
+    for (const [field, label] of [['loadingWarehouse','carga'], ['unloadingWarehouse','descarga'], ['loadingDate','data de carga']]) {
+      const known = new Map();
+      const missing = [];
+      let unsafe = false;
+      for (const guide of family) {
+        const value = guide[field];
+        const canonical = field === 'loadingDate' ? validDate(value) && value : warehouse(value);
+        const issues = [guide, ...guide.pages, ...guide.pages.flatMap(p => p.lines)]
+          .flatMap(item => item.issues.filter(i => i.field === field));
+        if (issues.some(i => i.reason === 'conflicting' || /contradi|diverg|conflit/iu.test(i.detail))) {
+          unsafe = true;
+        } else if (canonical && !issues.length) {
+          if (!known.has(canonical)) known.set(canonical, guide);
+        } else if (!clean(value) && issues.every(i => ['missing','illegible'].includes(i.reason) ||
+          (i.reason === 'ambiguous' && /encobert|tapad|cortad|ileg[ií]vel/iu.test(i.detail) && !/\bou\b|rasur|outra leitura|inconsist/iu.test(i.detail)))) {
+          missing.push(guide);
+        } else unsafe = true;
+      }
+      if (known.size > 1 || unsafe) conflicts.push([field, label]);
+      if (known.size === 1 && !unsafe) {
+        const donor = known.values().next().value;
+        for (const guide of missing) proposals.push({guide, field, donor});
+      }
+    }
+    if (conflicts.length) {
+      for (const guide of family) guide.headerConflicts = conflicts;
+      continue;
+    }
+    for (const {guide, field, donor} of proposals) {
+      (guide.inherited ??= {})[field] = { id: donor.id, name: donor.name, value: donor[field] };
+      guide[field] = donor[field];
+      for (const item of [guide, ...guide.pages, ...guide.pages.flatMap(p => p.lines)]) {
+        for (const issue of item.issues) {
+          if (issue.field === field && issue.reason !== 'missing') (guide.readingNotes ??= []).push(issue);
+        }
+        item.issues = item.issues.filter(i => i.field !== field);
+      }
+    }
+  }
+  return headers;
+}
+
 export function organizeGuides(documents, {
   mobile = false, route = [], date = '', desktopDate = '', catalog, phases, overrides, corrections,
 } = {}) {
   const groups = new Map();
   const blocked = [];
   const sourceIds = new Set();
+  if (!mobile) documents = [...documents];
+  const headers = !mobile && desktopHeaders(documents, overrides, corrections);
   for (const original of documents) {
     // IDs are content fingerprints. A repeated article within a document is
     // always counted. A repeated upload of the same bytes is counted once.
     if (!mobile && original.id && sourceIds.has(original.id)) continue;
     sourceIds.add(original.id);
     const override = mobile ? null : overrides?.get(original.id) ?? {};
-    let guide = mobile ? original : desktopHeader(original, override, corrections);
+    let guide = mobile ? original : headers.get(original);
     const disputed = (field) => mobile
       ? guide.issues.some((issue) => issue.field === field) || guide.pages[0]?.issues.some((issue) => issue.field === field)
       : disputedField(guide, field);
@@ -372,6 +448,12 @@ export function organizeGuides(documents, {
     }
     const { warnings } = group;
     const previousWarnings = warnings.length;
+    if (!mobile && guide.headerConflicts) {
+      for (const [field, label] of guide.headerConflicts) {
+        warnings.push(tag('Informação divergente ou incerta na mesma guia (' + label + '). Confira as folhas.'));
+        if (field !== 'loadingDate') group.incomplete = true;
+      }
+    }
     group.guideIds.push(guide.id);
     let guideNumber = null;
     if (mobile) {
@@ -445,7 +527,8 @@ export function organizeGuides(documents, {
       if (!loadingWarehouse || !count || pendingManual) group.incomplete = true;
       group.documents.push({ guide, sheet: {
         id: guide.id, name: guide.name, guideNumber, loadingWarehouse, unloadingWarehouse: unload,
-        pageCount: guide.pages.length, sheetNumber: sheetIndex(guide.pages[0]?.printedPage),
+        readingNotes: guide.readingNotes, inherited: guide.inherited, conflicts: guide.headerConflicts?.map(([field]) => field),
+        loadingDate: guide.loadingDate, pageCount: guide.pages.length, sheetNumber: sheetIndex(guide.pages[0]?.printedPage),
         sheetCount: guide.pages.map((page) => sheetIndex(page.printedPageCount)).find(Boolean) ?? null,
         needsReview: !unload || warnings.length > previousWarnings, manual: Boolean(guide.manual),
       } });

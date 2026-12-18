@@ -52,11 +52,16 @@ function reviewChoices(result, sources, overrides, details, busy, apply) {
       (value || optional ? details : fields).append(field);
     }
     for (const [key, title] of [['loadingWarehouse', 'Carga'], ['unloadingWarehouse', 'Descarga']]) {
-      if (sheet[key] && !values[key]) continue;
+      if (sheet[key] && !values[key] && !sheet.conflicts?.includes(key) && !sheet.inherited?.[key]) continue;
       const label = title + ' lida · ' + (original[key] || 'por identificar');
-      show(label, 'Selecionar armazém', DESKTOP_WAREHOUSE_NAMES, values[key],
-        value => apply(id, { [key]: value || undefined }));
+      show(label, sheet.inherited?.[key] ? 'Usar ' + sheet[key] : 'Selecionar armazém', DESKTOP_WAREHOUSE_NAMES, values[key],
+        value => apply(id, { [key]: value || undefined }), Boolean(sheet.inherited?.[key]));
     }
+    for (const [field, donor] of Object.entries(sheet.inherited ?? {})) {
+      const label = { loadingDate: 'Data de carga', loadingWarehouse: 'Carga', unloadingWarehouse: 'Descarga' }[field];
+      details.append(make('p', name + ' · ' + label + ' conforme ' + donor.name + ' · ' + donor.value));
+    }
+    for (const issue of sheet.readingNotes ?? []) details.append(make('p', name + ' · ' + issue.detail));
     const suggestions = new Map();
     for (const row of byId.get(id)) {
       const location = row.page + ':' + row.lineNumber;

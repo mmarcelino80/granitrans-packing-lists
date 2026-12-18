@@ -198,6 +198,41 @@ class TrialMetrics(unittest.TestCase):
         expect(self.page.locator(".file-failure")).to_contain_text("formato inválido")
         expect(self.page.locator(".file-failure")).not_to_contain_text("privado")
 
+    def test_low_requires_exact_files_catalogue_and_deliberate_click(self):
+        self.photos = [dict(p, name=f"{i:03}.jpeg") for i, p in enumerate(self.photos, 1)]
+        def token(p):
+            return sha256(("low:" + p["name"] + ":" + sha256(p["buffer"]).hexdigest()).encode()).hexdigest()
+        manifest = {p["name"]: token(p) for p in self.photos}
+        self.assets = dict(self.assets)
+        self.assets["extraction-config.mjs"] += ("\nexport const lowTrial=" + json.dumps(manifest) + ";").encode()
+        self.page.reload()
+        self.page.locator("#catalog-settings").click()
+        rows = "Cod.Codigo,Nome.0\n" + "".join(f"T{i},Demo {i}\n" for i in range(10375))
+        self.page.locator("#catalog-file").set_input_files({
+            "name": "Teste.csv", "mimeType": "text/csv", "buffer": rows.encode(),
+        })
+        self.page.locator("#catalog-accept").click()
+        expect(self.page.locator("#catalog-message")).to_have_text("Importação concluída.")
+        self.page.locator("#catalog-close").click()
+        self.add(self.photos)
+        self.start.click()
+        self.assertEqual(self.calls, [])
+        self.compare.check()
+        self.expected = 3
+        self.start.evaluate("el => el.click()")
+        self.assertFalse(self.calls)
+        self.start.click()
+        batch, = self.report()
+        self.assertEqual(self.calls, ["4-low"] * 3)
+        self.assertEqual((batch["effort"],batch["completed"],batch["peakRequests"]), ("low",2,3))
+        self.assertEqual(batch["photos"][0]["nonReasoningTokens"], 6)
+        with self.page.expect_download() as downloaded:
+            self.page.get_by_text("Guardar conferência privada", exact=False).click()
+        data = json.loads(downloaded.value.path().read_text(encoding="utf-8"))
+        self.assertEqual(len(data["documents"]), 2)
+        self.assertIn("catalog", data)
+        self.assertNotIn("Demo 10374", str(data))
+
     def test_paid_comparison_needs_fresh_consent_and_real_click(self):
         expect(self.compare).not_to_be_checked()
         expect(self.save).to_be_hidden()

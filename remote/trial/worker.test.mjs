@@ -9,8 +9,8 @@ import {accessFixture, quotaBinding, syntheticResponse} from '../../worker/runti
 import {bundle} from './build.mjs';
 
 const {PDFDocument} = createRequire(new URL('../../worker/package.json', import.meta.url))('pdf-lib');
-async function load(test) {
-  const script = Buffer.from(await bundle({test})).toString() + '\n//# sourceURL=trial-bundle.mjs';
+async function load(test, lowTrial) {
+  const script = Buffer.from(await bundle({test, lowTrial})).toString() + '\n//# sourceURL=trial-bundle.mjs';
   return import('data:text/javascript;base64,' + Buffer.from(script).toString('base64'));
 }
 const {createTrialHandler, TrialLimit} = await load(true);
@@ -23,7 +23,15 @@ const files = await Promise.all(Array.from({length:6}, async (_, i) => {
   return pdf.save();
 }));
 
-function counter() {
+const image = i => {
+  const data = Buffer.concat([Buffer.from('IDAT'), deflateSync(Buffer.from([0,i,255]))]);
+  const size = Buffer.alloc(4), checksum = Buffer.alloc(4);
+  size.writeUInt32BE(data.length - 4);
+  checksum.writeUInt32BE(crc32(data));
+  return Buffer.concat([png.subarray(0,33),size,data,checksum,png.subarray(-12)]);
+};
+
+function counter(Limit) {
   const entries = new Map();
   let pending = Promise.resolve();
   const storage = {
@@ -42,15 +50,15 @@ function counter() {
     get(name) {
       assert.equal(name, 'trial-v040');
       // Deliberately reconstruct the object on every request.
-      return {fetch:(url, init) => new TrialLimit({storage}).fetch(new Request(url, init))};
+      return {fetch:(url, init) => new Limit({storage}).fetch(new Request(url, init))};
     },
   };
 }
 
-async function fixture(initial = [], response) {
+async function fixture(initial = [], response, implementation = {TrialLimit, createTrialHandler}) {
   const env = {
     APP_ORIGIN:app, WORKER_ORIGIN:worker, EXTRACTION_ENABLED:'true',
-    QUOTA_PER_USER_DAILY:'25', QUOTA_GLOBAL_DAILY:'50', TRIAL_LIMIT:counter(),
+    QUOTA_PER_USER_DAILY:'25', QUOTA_GLOBAL_DAILY:'50', TRIAL_LIMIT:counter(implementation.TrialLimit),
     ACCESS_TEAM_DOMAIN:'offline.cloudflareaccess.com', ACCESS_AUD:'trial-test',
     ALLOWED_EMAILS:'operator@example.test', SESSION_SECRET:'test-only-runtime-generated-in-memory',
     OPENAI_API_KEY:'synthetic-never-used-outside-tests',
@@ -59,7 +67,7 @@ async function fixture(initial = [], response) {
   env.USAGE_QUOTA = shared.binding;
   const {key, token} = await accessFixture(env);
   const calls = [];
-  const handle = createTrialHandler(async (url, init) => {
+  const handle = implementation.createTrialHandler(async (url, init) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const payload = JSON.parse(init.body);
     calls.push(payload);
@@ -336,13 +344,6 @@ test('second round requires the intact first ledger, a new UUID, an image and ex
   assert.equal((await send(png, {...comparison,...request}, config)).status,409);
   assert.equal((await send(png, fresh, config)).status,409);
   assert.equal((await send(files[1], comparison, config)).status,415);
-  const image = i => {
-    const data = Buffer.concat([Buffer.from('IDAT'), deflateSync(Buffer.from([0,i,255]))]);
-    const size = Buffer.alloc(4), checksum = Buffer.alloc(4);
-    size.writeUInt32BE(data.length - 4);
-    checksum.writeUInt32BE(crc32(data));
-    return Buffer.concat([png.subarray(0,33),size,data,checksum,png.subarray(-12)]);
-  };
   const header = {'Content-Type':'image/png', 'X-Guide-Name':'test.png'};
   const notOriginal = await send(image(1), {...header,...comparison}, config);
   assert.equal(notOriginal.status,422);
@@ -449,4 +450,38 @@ test('incomplete, truncated, malformed, busy and lost responses retain safe code
     assert.equal((await send(png)).status,409);
     assert.equal(calls.length,1);
   }
+});
+
+test('low requires ten intact entries, original names and bytes, and never retries a reservation', async () => {
+  const {createHash} = await import('node:crypto');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const names = ['001.jpeg','002.jpeg','003.jpeg'];
+  const manifest = Object.fromEntries(names.map((name,i) => [name,hash('file:'+hash(image(i)))]));
+  manifest.synthetic = hash('test-only');
+  const {send,rows,calls} = await fixture([], undefined, await load(true,manifest));
+  const history = ['reserved','reserved-v040-round-2','v040-round3-originals'];
+  const cfg = {TRIAL_ROUND:'2'};
+  const run = (i,name=names[i],round='4-low') => send(image(i), {
+    'X-Guide-Name':name,'Content-Type':'image/png','X-Guide-Trial':round,
+  },cfg);
+  for (const k of history) rows.set(k,names.map(name => ({file:manifest[name],attempt:hash(k+name)})));
+  assert.equal((await run(0)).status,503);
+  rows.set('v040-synthetic-december-once',{file:manifest.synthetic,attempt:hash('demo')});
+  const previous = structuredClone(rows);
+  assert.equal((await run(0,names[1])).status,422);
+  assert.equal((await run(5,names[0])).status,422);
+  assert.equal((await run(0,names[0],'2-compare')).status,403);
+  assert.equal(calls.length,0);
+  const responses = await Promise.all([0,1,2,0,1,2].map(i => run(i)));
+  assert.deepEqual(responses.map(r => r.status).sort(),[200,200,200,409,409,409]);
+  assert.equal(rows.get('v040-round4-low').length,3);
+  for (const [k,v] of previous) assert.deepEqual(rows.get(k),v);
+  assert.equal(calls.length,3);
+  const doc = (await responses.find(r => r.ok).json()).documents[0];
+  assert.equal(doc.trialSource.pages[0].lines[0].a,'000TEST');
+  const normal = await fixture();
+  await normal.send(image(0),{'Content-Type':'image/png','X-Guide-Name':names[0]});
+  assert.equal(normal.calls[0].reasoning.effort,'medium');
+  assert.deepEqual(calls.find(c => c.input[0].content[1].image_url === normal.calls[0].input[0].content[1].image_url),
+    {...normal.calls[0], reasoning:{effort:'low'}});
 });

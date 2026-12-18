@@ -436,7 +436,7 @@ function discardDoubtfulCodes(data) {
   }
 }
 
-function parseDocument(responseBody, expectedPages, schema) {
+function parseDocument(responseBody, expectedPages, schema, preserve) {
   if (responseBody?.status === 'incomplete' && responseBody.incomplete_details?.reason === 'max_output_tokens') {
     throw new ExtractionError(502, 'extraction_token_limit', 'A leitura atingiu o limite de saída. Divida a guia ou confira-a manualmente.');
   }
@@ -469,6 +469,8 @@ function parseDocument(responseBody, expectedPages, schema) {
     || data.totals.some(({ scope }) => scope === 'page')) {
     throw invalidExtraction();
   }
+  // The isolated comparison receives only validated document fields.
+  const snapshot = preserve && schema === compactSchema ? structuredClone(data) : null;
   if (schema === compactSchema) expandRows(data);
   if (data.guideNumber != null) {
     // Keep the remaining extraction usable when the model both proposes a
@@ -481,6 +483,7 @@ function parseDocument(responseBody, expectedPages, schema) {
     }
   }
   if (schema === desktopSchema || schema === compactSchema) discardDoubtfulCodes(data);
+  if (snapshot) data.trialSource = snapshot;
   return data;
 }
 
@@ -552,7 +555,7 @@ export async function extractDocument({ id, name, bytes, mimeType }, {
   try {
     const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(responseBytes));
     if (compact) usage = body?.usage;
-    return { id, name, ...parseDocument(body, expectedPages, schema) };
+    return { id, name, ...parseDocument(body, expectedPages, schema, trial && trialEffort === 'low') };
   } catch (error) {
     if (error instanceof ExtractionError) throw error;
     throw invalidExtraction();

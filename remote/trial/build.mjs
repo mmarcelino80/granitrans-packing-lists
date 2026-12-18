@@ -7,9 +7,15 @@ import {resolve} from 'node:path';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const {build} = createRequire(new URL('../../worker/package.json', import.meta.url))('esbuild');
 
-export async function bundle({test = false} = {}) {
+export async function bundle({test = false, lowTrial = null} = {}) {
+  if (lowTrial !== null && (Object.keys(lowTrial).sort().join() !== '001.jpeg,002.jpeg,003.jpeg,synthetic'
+    || new Set(Object.values(lowTrial)).size !== 4
+    || !Object.values(lowTrial).every(v => typeof v === 'string' && /^[a-f0-9]{64}$/u.test(v)))) {
+    throw Error('Manifesto privado inválido.');
+  }
   let matches = 0;
   const {outputFiles} = await build({
+    define:{__LOW_MANIFEST__:JSON.stringify(lowTrial)},
     absWorkingDir:here, write:false, bundle:true,
     stdin:{
       contents:test ? "export {createTrialHandler, TrialLimit} from './worker.mjs';"

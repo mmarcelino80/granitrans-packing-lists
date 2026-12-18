@@ -75,7 +75,7 @@ function fileName(request) {
 
 // Only the isolated trial entry point supplies this observer. No request header,
 // document field or user preference can select the trial extraction contract.
-export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialStage, trialResponse } = {}) {
+export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialStage, trialResponse, trialEffort } = {}) {
   const accessDependencies = { fetchImpl: accessFetcher };
   return async function handle(request, env) {
     const url = new URL(request.url);
@@ -136,7 +136,7 @@ export function createHandler(fetcher = fetch, { accessFetcher = fetch, trialSta
       const trial = desktop && Boolean(trialStage);
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(trial ? TRIAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS)]);
       const document = await extractDocument({ ...file, id, name }, {
-        apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop, trial, trialResponse,
+        apiKey: env.OPENAI_API_KEY, fetcher, signal, desktop, trial, trialResponse, trialEffort:trial ? trialEffort : undefined,
       });
       return reply({ documents: [document] }, 200, origin);
     } catch (error) {

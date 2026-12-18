@@ -167,7 +167,7 @@ export function createExtractionClient(workerUrl, page = window) {
 
   function begin(bridge, desktop, trialRound) {
     bridge.desktop = desktop;
-    bridge.trialRound = bridge.trial && desktop && (trialRound === 2 || trialRound === '2-compare') ? trialRound : null;
+    bridge.trialRound = bridge.trial && desktop && (trialRound === 2 || trialRound === '2-compare' || trialRound === '4-low') ? trialRound : null;
     if (desktop && bridge.confirmed) desktopStatus(bridge, 'granitrans:confirmed');
     return bridge.handle;
   }
@@ -250,7 +250,7 @@ export function createExtractionClient(workerUrl, page = window) {
       accepts: ({ type }) => type === 'granitrans:session' || type === 'granitrans:auth-error',
     }).then(({ type, expiresAt, trial, status, diagnosticCode }) => {
       if (type === 'granitrans:auth-error') {
-        if (desktop && (trialRound === 2 || trialRound === '2-compare')
+        if (desktop && (trialRound === 2 || trialRound === '2-compare' || trialRound === '4-low')
           && status === 503 && diagnosticCode === 'extraction_key_format') {
           const info = diagnostics(start, {status, result:{diagnosticCode}}, undefined, true);
           throw Object.assign(new Error(trialFailureMessage(info)), { diagnostic: info });

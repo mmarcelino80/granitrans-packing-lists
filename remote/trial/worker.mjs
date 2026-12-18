@@ -1,7 +1,7 @@
 // Build with build.mjs. Running this file without the trial quota adapter
 // deliberately leaves the production handler without a quota binding.
 import {createHandler} from '../../worker/index.mjs';
-import {permit} from './quota.mjs';
+import {permit, manifest} from './quota.mjs';
 import {classifyRejection, validCredentialFormat} from './provider.mjs';
 export {TrialLimit} from './quota.mjs';
 
@@ -47,7 +47,7 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
     const round = env.TRIAL_ROUND ?? '1';
     const action = request.headers.get('X-Guide-Trial');
     if (round !== '1' && round !== '2') return reject(503, 'Ensaio indisponível.');
-    if (extraction && (round === '2' ? !['2','2-compare'].includes(action) : action !== null)) {
+    if (extraction && (manifest ? round !== '2' || action !== '4-low' : round === '2' ? !['2','2-compare'].includes(action) : action !== null)) {
       return reject(403, 'Confirme o ensaio na página atualizada antes de analisar.');
     }
     if (extraction && round === '2' && !/^image\/(?:png|jpe?g)(?:;|$)/iu.test(request.headers.get('Content-Type') ?? '')) {
@@ -62,7 +62,8 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
       return reject(403, 'Origem ou modo de ensaio não autorizado.');
     }
     if (extraction && !enabled) return reject(503, 'A leitura do ensaio está desativada.');
-    const ticket = {daily:env.USAGE_QUOTA, approved:false, round, compare:action === '2-compare'};
+    const ticket = {daily:env.USAGE_QUOTA, approved:false, round, compare:action === '2-compare' || action === '4-low',
+      name:manifest ? request.headers.get('X-Guide-Name') : undefined};
     const entered = Date.now();
     const trialMetrics = {};
     let phase, rejection;
@@ -81,7 +82,7 @@ export function createTrialHandler(provider = fetch, accessFetcher = fetch) {
       trialMetrics.providerStatus = upstream.status;
       if (!upstream.ok) rejection = await classifyRejection(upstream);
       return upstream;
-    }, {accessFetcher, trialStage, trialResponse: values => Object.assign(trialMetrics, values)});
+    }, {accessFetcher, trialStage, trialEffort:manifest ? 'low' : undefined, trialResponse: values => Object.assign(trialMetrics, values)});
 
     // Keep Access + session checks in front of configuration errors. Supplying
     // no key stops /extract before the attachment is read or quota is reserved.

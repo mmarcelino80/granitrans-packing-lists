@@ -747,6 +747,10 @@ async function analyze(event, retryFiles) {
   if (extractionConfig.cameraTrial) {
     if (!event.isTrusted || !extractionConfig.analysisEnabled || small.matches) return;
     if (secureTrial && (!trial || !desktop || retryFiles || event.currentTarget !== ui['analyze-guides'])) return;
+    if (extractionConfig.lowTrial && (!secureTrial || !trial.accepts(files) || catalog?.articles?.size !== 10375)) {
+      setMessage(ui['analysis-status'], 'Confirme o catálogo local de 10 375 artigos, os três originais e a autorização do ensaio 4.');
+      return;
+    }
     if (files.length > 3) {
       setMessage(ui['analysis-status'], 'O ensaio permite até três guias. Retire os anexos a mais antes de analisar.');
       return;
@@ -795,6 +799,9 @@ async function analyze(event, retryFiles) {
       refreshMs = performance.now() - start;
       phases.catalogMs += refreshMs;
     }
+    if (extractionConfig.lowTrial && catalog?.articles?.size !== 10375) {
+      throw Error('Confirme o catálogo local. Nenhuma fotografia enviada.');
+    }
     const ready = new Map();
     const preparing = performance.now();
     const failures = new Map();
@@ -810,6 +817,9 @@ async function analyze(event, retryFiles) {
         if (timing) await timing.validate(file);
         const hashing = timing && performance.now();
         id = await fileId(file);
+        if (extractionConfig.lowTrial && !await trial.matches(file, id)) {
+          throw Error('A impressão digital não corresponde ao original autorizado.');
+        }
         timing?.prepare(file, performance.now() - hashing, groups.has(id));
         // No attachment captured before authentication is sent once it has been removed.
         if (!selected(file)) continue;
@@ -826,6 +836,9 @@ async function analyze(event, retryFiles) {
         failures.set(file, { files: [file], message: error.message });
         if (desktop) desktopFiles.put([file], { phase:'failed', message:error.message, diagnostic });
       }
+    }
+    if (extractionConfig.lowTrial && groups.size !== 3) {
+      throw Error('Lote incompleto ou diferente dos originais. Nenhuma fotografia enviada.');
     }
     const queue = [...groups];
     phases.preparationMs = performance.now() - preparing;
@@ -1181,8 +1194,10 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
     if (secureTrial) {
       const { trialControls } = await import('./trial-metrics.mjs');
       const note = ui['guides-processing-note'];
-      trial = trialControls(note, ui['analysis-status'], small);
-      note.textContent = 'Sem esta autorização, só são aceites fotografias novas. Até três fotografias JPEG ou PNG. Só «Analisar guias» envia os anexos. O catálogo fica neste computador.';
+      trial = trialControls(note, ui['analysis-status'], small, extractionConfig.lowTrial, () => catalog?.articles);
+      note.textContent = extractionConfig.lowTrial
+        ? 'Selecione 001.jpeg, 002.jpeg e 003.jpeg. Só «Analisar guias» envia as fotografias. O catálogo fica neste computador.'
+        : 'Sem esta autorização, só são aceites fotografias novas. Até três fotografias JPEG ou PNG. Só «Analisar guias» envia os anexos. O catálogo fica neste computador.';
     }
   }
 }
