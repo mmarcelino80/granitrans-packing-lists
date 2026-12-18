@@ -91,7 +91,8 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         page = await self.context.new_page()
         await page.set_viewport_size({"width": width, "height": 850})
         await page.goto(self.config["app"] + "/")
-        await expect(page.locator("body")).to_have_class("logistics-mode")
+        classes = "logistics-mode phone-flow" if width <= 860 else "logistics-mode"
+        await expect(page.locator("body")).to_have_class(classes)
         await expect(page.locator("#analysis-timer")).to_be_hidden()
         await page.evaluate("""() => {
             window.progress = [];
@@ -299,13 +300,18 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
     async def test_desktop_reset_preserves_an_active_session_across_resize(self):
         page = await self.open_app(width=390)
         await page.locator('[data-destination="Paris"]').click()
+        await page.get_by_role("button", name="Continuar para as guias").click()
         async with page.expect_popup() as opened:
             await self.analyze_file(page, self.files[4])
         bridge = await opened.value
+        editor = page.locator(".phone-review textarea")
+        await expect(editor).to_have_value(re.compile("Bonjour"), timeout=15000)
+        original = await editor.input_value()
+        await page.get_by_role("button", name="Voltar", exact=True).click()
         # A mobile retry still uses the original document, without a new upload.
         await page.locator("#analyze-guides").click()
-        await expect(page.locator("#analyze-guides")).to_be_enabled()
-        await expect(page.locator(".logistics-document pre")).to_be_visible()
+        await expect(editor).to_be_visible()
+        await expect(editor).to_have_value(original)
         await expect(page.locator("#analysis-status")).to_have_text("Guias analisadas. Confira a Packing List.")
         self.assertEqual(self.worker_calls, ["/auth", "/session-check", "/extract"])
         await page.set_viewport_size({"width": 1280, "height": 850})
@@ -474,15 +480,35 @@ class ParallelDesktopTests(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator(".logistics-document")).to_have_count(0)
         self.assertEqual(self.unexpected, [])
 
-    async def test_mobile_does_not_start_the_desktop_timer(self):
+    async def test_mobile_timer_is_visible_on_guides_and_stops_before_review(self):
         page = await self.open_app(width=390)
         await page.locator('[data-destination="Paris"]').click()
+        await page.get_by_role("button", name="Continuar para as guias").click()
         await page.locator("#guides").set_input_files(self.files[4])
         await page.locator("#analyze-guides").click()
-        await expect(page.locator("#analyze-guides")).to_be_enabled(timeout=15000)
-        await expect(page.locator(".logistics-document pre")).to_be_visible()
-        await expect(page.locator("#analysis-timer")).to_be_hidden()
-        self.assertEqual(await page.evaluate("ticks.length + running.size"), 0)
+        await expect(page.locator(".phone-review textarea")).to_have_value(re.compile("Bonjour"), timeout=15000)
+        self.assertTrue(await page.evaluate(r"ticks.some(value => /^\d+:\d{2},\d$/.test(value))"))
+        metrics = await page.evaluate("""() => {
+            const [{duration,detail}] = performance.getEntriesByName('granitrans-mobile');
+            return {duration,...detail};
+        }""")
+        self.assertEqual(len(metrics["requestMs"]), 1)
+        self.assertGreater(metrics["requestMs"][0], 0)
+        for key in ("imageMs", "loginMs", "preparationMs", "displayMs"):
+            self.assertGreaterEqual(metrics[key], 0)
+        print("Mobile sintético", json.dumps(metrics), flush=True)
+        self.assertEqual(await page.evaluate("running.size"), 0)
+        await page.get_by_role("button", name="Voltar", exact=True).click()
+        await expect(page.locator("#analysis-timer")).to_be_visible()
+        await expect(page.locator("#analysis-time")).to_have_text(re.compile(r"^\d+,\d s$"))
+        elapsed = (await page.locator("#analysis-time").inner_text()).removesuffix(" s")
+        self.assertAlmostEqual(float(elapsed.replace(",", ".")), metrics["duration"] / 1000, delta=0.051)
         self.assertEqual(await page.evaluate("performance.getEntriesByName('granitrans-analysis').length"), 0)
         await expect(page.locator("#analysis-status")).to_have_text("Guias analisadas. Confira a Packing List.")
+        page.once("dialog", lambda dialog: dialog.accept())
+        await page.locator(".phone-buttons").get_by_role("button", name="Novo Packing List").click()
+        await expect(page.locator(".phone-progress")).to_have_text("Passo 1 de 4")
+        await expect(page.locator("#analysis-time")).to_be_empty()
+        self.assertEqual(await page.evaluate("performance.getEntriesByName('granitrans-mobile').length"), 0)
+        self.assertEqual(self.worker_calls, ["/auth", "/session-check", "/extract"])
         self.assertEqual(self.unexpected, [])

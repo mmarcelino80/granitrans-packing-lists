@@ -11,7 +11,7 @@ import {
 } from './packing-list.mjs';
 import { clipboardGuides, collectGuides } from './guides.mjs';
 import * as extractionConfig from './extraction-config.mjs';
-import { warehouse } from './worker/warehouses.mjs';
+import { warehouse, WAREHOUSES } from './worker/warehouses.mjs';
 import { mobileEmail, mobileList } from './logistics.mjs';
 import { createLogisticsUI, small } from './logistics-ui.mjs';
 import { createCatalogUI } from './catalog-ui.mjs';
@@ -200,7 +200,8 @@ function addDestination(event) {
   const input = ui['custom-name'];
   let name;
   try {
-    if (phone && small.matches && warehouse(input.value)) {
+    if (phone && small.matches && (warehouse(input.value) ||
+      /^(?:lyon\s+valence|valence\s+lyon)$/iu.test(input.value.trim()))) {
       throw new Error('Escolhe o armazém francês na lista. Lyon corresponde a Valence.');
     }
     name = addCustomDestination([...DEFAULT_DESTINATIONS, ...state.customDestinations], input.value);
@@ -239,7 +240,9 @@ function renderGuides() {
   list.replaceChildren(...state.guides.map((file) => {
     const item = element('li');
     item.append(icon('file-earmark-text'));
-    if (small.matches) {
+    if (small.matches && !phone) {
+      item.append(element('span', 'file-name', file.name));
+    } else if (small.matches) {
       const view = action('file-name', file.name, 'guide-eye');
       view.setAttribute('aria-label', 'Pré-visualizar ' + file.name);
       view.onclick = () => previewGuide(file, view);
@@ -502,7 +505,8 @@ ui['custom-name'].addEventListener('input', () => {
 
 for (const input of [ui.guides, ui.camera]) {
   input.addEventListener('change', () => {
-    attachGuides(input.files);
+    if (phone && small.matches) phone.attach([...input.files]);
+    else attachGuides(input.files);
     input.value = '';
   });
 }
@@ -589,7 +593,7 @@ function analysisControls() {
   ui['remote-camera'].disabled = reviewing || state.analyzing || state.demo || Boolean(openingCamera);
   catalog?.updateControls();
   ui['new-packing-list'].disabled = state.analyzing;
-  ui['analyze-guides'].disabled = reviewing || !extractionClient || state.demo || receivingPhoto
+  ui['analyze-guides'].disabled = reviewing || !extractionClient || state.demo || phone?.preparing || receivingPhoto
     || (extractionConfig.cameraTrial && (small.matches || !extractionConfig.analysisEnabled))
     || !state.guides.length || state.analyzing || Boolean(state.review && !state.failedAnalysis);
   ui['continue-manual'].hidden = !state.failedAnalysis || state.analyzing;
@@ -752,7 +756,8 @@ async function analyze(event) {
   if (reviewing || !extractionClient || state.demo || state.analyzing || receivingPhoto
     || (state.review && !state.failedAnalysis) || !state.guides.length) return;
   const desktop = Boolean(logistics) && !small.matches;
-  if (desktop && (!event.isTrusted || event.currentTarget !== ui['analyze-guides'])) return;
+  if (phone?.preparing || (phone && small.matches && !phone.canAnalyze())) return;
+  if ((desktop || phone) && (!event.isTrusted || event.currentTarget !== ui['analyze-guides'])) return;
   const files = state.guides.filter(file => {
     const entry = desktopFiles?.get(file);
     return !['failed', 'manual'].includes(entry?.phase)
@@ -885,6 +890,7 @@ async function analyze(event) {
           const previous = state.guideAttempts.get(id);
           if (previous?.completedAt !== undefined) {
             if (Date.now() - previous.completedAt < safeRetryWindow) {
+              if (!desktop && phone) throw new Error('Esta guia já foi analisada nas últimas 24 horas. Remove a cópia e consulta a lista anterior.');
               throw new Error('Esta guia já foi analisada nas últimas 24 horas. Consulte o PDF guardado ou remova a guia e confira-a manualmente para evitar nova cobrança.');
             }
             state.guideAttempts.delete(id);
@@ -932,7 +938,10 @@ async function analyze(event) {
           Object.assign(entry, { phase:'failed', diagnostic, message, retryable });
         } else {
           if (attempt && error?.alreadyAccepted) attempt.unavailable = error.message;
-          if (attempt && error?.canStartNewAttempt) state.guideAttempts.delete(id);
+          if (attempt && phone && error.diagnostic?.code === 'invalid_extraction') {
+            error.message = 'Resposta inválida. A leitura pode ter sido cobrada. Remove o ficheiro e confere a guia manualmente.';
+            attempt.unavailable = error.message;
+          } else if (attempt && error?.canStartNewAttempt) state.guideAttempts.delete(id);
         }
         failures.set(id, {
           files: copies,
@@ -974,7 +983,11 @@ async function analyze(event) {
     const pending = [...failures.values()].filter(({ files }) => files.some(selected));
     state.failedAnalysis = pending.length > 0;
     if (logistics) {
-      if (!desktop) logistics.receive(ordered);
+      if (!desktop) {
+        const before = performance.now();
+        logistics.receive(ordered);
+        phases.displayMs = performance.now() - before;
+      }
     } else if (documents.length) {
       const firstReview = !state.review;
       if (firstReview) state.review = prepareReview({ documents }, state.route);
@@ -1060,8 +1073,12 @@ async function analyze(event) {
             completedRequestMs:counts.durations, ...phases } });
       }
       if (!desktop && phone) {
-        stopTimer();
         phone.finish();
+        const total = stopTimer();
+        performance.clearMeasures('granitrans-mobile');
+        performance.measure('granitrans-mobile', {start: started, duration: total,
+          detail: {loginMs, requestMs: timings, upstreamMs, ...phases, imageMs: phone.imageMs}});
+        phone.elapsed(ui['analysis-time'].textContent);
       }
       setMessage(ui['analysis-status'], status);
     }
@@ -1120,6 +1137,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   function startNewList() {
     // Leave the authentication client, request safeguards and persistent settings intact.
     state.failedAnalysis = false;
+    phone?.reset();
     state.completedGuides.clear();
     desktopDate = '';
     ui.guides.value = '';
@@ -1132,7 +1150,7 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
     performance.clearMeasures('granitrans-analysis');
     // Rendering with no attachments also clears drafts, approvals and guide corrections.
     resetShipment('');
-    ui.date.focus();
+    if (!small.matches) ui.date.focus();
   }
   newList.hidden = small.matches;
   small.addEventListener('change', () => {
@@ -1350,13 +1368,15 @@ function createPhoneFlow(startNewList) {
   function show(value, scroll=true) {
     step = value;
     const active = small.matches;
-    const busy = state.analyzing;
+    const busy = state.analyzing || preparing;
+    [ui.guides,ui.camera].forEach((input,i) => {
+      input.accept = filesAccept[i] + (active ? ',image/heic,image/heif,.heic,.heif' : '');
+      input.disabled = active && busy;
+    });
     document.body.classList.toggle('phone-flow', active);
     label.hidden = nav.hidden = hint.hidden = pendingNotice.hidden = !active;
     version.textContent = active ? 'v0.5.0' : desktopVersion;
     if (!active) {
-      oldText.textContent = '';
-      previous.hidden = true;
       review.hidden = true;
       mail.removeAttribute('href');
       step = Math.min(step, 3);
@@ -1367,6 +1387,7 @@ function createPhoneFlow(startNewList) {
     label.style.setProperty('--progress', step * 25 + '%');
     title.textContent = 'Ordem de descarga:';
     ui['custom-name'].placeholder = 'Ex. Nantes';
+    ui['custom-toggle'].setAttribute('aria-label','Outro destino');
     ui['custom-toggle'].hidden = state.customDestinations.some(stop => state.route.includes(stop));
     valence.textContent = 'Valence / Lyon';
     document.querySelector('#route-summary strong').textContent = 'Rota selecionada';
@@ -1378,40 +1399,251 @@ function createPhoneFlow(startNewList) {
     next.hidden = step !== 1;
     next.disabled = !state.route.length || busy || !ui['custom-destination'].hidden;
     back.hidden = step === 1;
-    back.disabled = busy;
-    check.hidden = step !== 2 || !data?.text || busy;
+    back.disabled = busy || adjustments.open;
+    check.hidden = step !== 2 || !sources.length || busy;
     review.hidden = step < 3;
     heading.textContent = step === 4 ? 'Preparar email' : 'Conferir lista';
     approve.hidden = step !== 3;
-    approve.disabled = locked || busy || !editor.value.trim();
+    textError.textContent = validateDraft();
+    textError.hidden = !textError.textContent;
+    adjustments.hidden = step !== 3;
+    confirmation.hidden = step !== 3 || !data?.warnings.length;
+    approve.disabled = locked || busy || adjustments.open || !!textError.textContent || !editor.value.trim();
     editor.readOnly = step === 4;
     subject.hidden = mail.hidden = copy.hidden = step !== 4;
-    fresh.hidden = busy || !state.guides.length;
+    fresh.hidden = state.analyzing || !(preparing || state.route.length || state.guides.length ||
+      ui.date.value || state.customDestinations.length || ui['custom-name'].value);
     info.textContent = step === 4
       ? 'Confirma o envio na aplicação de email. Se faltar texto, usa «Copiar texto» e cola a lista completa na mensagem.'
       : 'Confere o texto em português e francês antes de aprovar.';
     if (step === 4) {
       subject.textContent = 'Para ' + recipient + '\nAssunto · ' + data.subject;
-      mail.href = mobileEmail(data.subject, editor.value);
-    } else mail.removeAttribute('href');
+      const href = mobileEmail(data.subject, editor.value);
+      longMail = href.length > 1800;
+      mail.href = longMail ? href.split('&body=')[0] : href;
+      if (longMail) info.textContent = 'Mensagem extensa. Copia primeiro a lista completa. Ao abrir o email, cola-a no corpo da mensagem antes de enviar.';
+    } else {
+      copyReady = false;
+      mail.removeAttribute('href');
+      subject.textContent = '';
+    }
     if (scroll) {
       status.textContent = '';
       window.scrollTo(0,0);
     }
   }
-  next.onclick = () => show(2);
-  back.onclick = () => show(step - 1);
-  check.onclick = () => show(3);
-  approve.onclick = () => { if (!approve.disabled) show(4); };
-  editor.oninput = () => { edited = true; show(3,false); };
-  copy.onclick = async () => {
+  // Originals stay in the extraction cache. Corrections belong to this list only.
+  const changes = new Map();
+  const adjustments = element('details','phone-adjustments');
+  const summary = element('summary','','Corrigir dados das guias');
+  const form = element('form');
+  const confirmation = element('label','phone-confirm');
+  const accepted = element('input');
+  accepted.type = 'checkbox';
+  confirmation.append(accepted,' Conferi os avisos nas guias e confirmei os valores.');
+  const elapsed = element('span','phone-time');
+  const textError = element('p','field-error');
+  adjustments.append(summary, form);
+  warning.before(elapsed);
+  warning.after(adjustments, confirmation, textError);
+  const filesAccept = [ui.guides,ui.camera].map(input => input.accept);
+  let sources = [], pending = false, preparing = false, generation = 0, imageMs = 0;
+  let previousKeys = '', copyReady = false, longMail = false;
+  function correct() {
+    const drafts = sources.map(doc => structuredClone(changes.get(doc.id) ?? doc));
+    form.replaceChildren();
+    function field(parent, target, key, caption, choices) {
+      const label = element('label','',caption);
+      const input = element(choices ? 'select' : 'input');
+      const raw = target[key] ?? '';
+      if (choices) {
+        const options = [...new Set(choices)];
+        const current = warehouse(raw) || options.find(v => v.toLowerCase() === raw.toLowerCase());
+        input.add(new Option(raw && !options.includes(current) ? 'Conferir · ' + raw : 'Selecionar', ''));
+        for (const value of options) input.add(new Option(value === 'Valence' ? 'Valence / Lyon' : value,value));
+        input.value = options.includes(current) ? current : '';
+      } else {
+        if (key === 'loadingDate') input.type = 'date';
+        if (key === 'quantity') input.inputMode = 'decimal';
+        input.value = raw;
+      }
+      input.oninput = () => { target[key] = input.value.trim(); };
+      label.append(input);
+      parent.append(label);
+    }
+    for (const doc of drafts) {
+      const panel = element('fieldset');
+      panel.append(element('legend','',doc.name));
+      field(panel,doc,'loadingWarehouse','Armazém de carga',WAREHOUSES);
+      field(panel,doc,'unloadingWarehouse','Descarga física',state.route);
+      field(panel,doc,'loadingDate','Data de carregamento');
+      const stops = [...state.route, ...WAREHOUSES];
+      const addRow = (page,row) => {
+        const item = element('details');
+        item.append(element('summary','','Pág. ' + page.page + ' · ' + (row.quantity || '?') + ' ' +
+          (row.unit || '') + ' ' + (row.description || 'Material por identificar')));
+        field(item,row,'quantity','Quantidade');
+        field(item,row,'unit','Unidade');
+        field(item,row,'description','Designação');
+        field(item,row,'destination','Destino final',stops);
+        field(item,row,'notes','Observações');
+        panel.append(item);
+        return item;
+      };
+      for (const page of doc.pages) for (const row of page.lines) addRow(page,row);
+      const add = action('outline','Adicionar material');
+      add.onclick = () => {
+        if (!doc.pages.length) doc.pages.push({page:1,lines:[],issues:[],totals:[]});
+        const page = doc.pages.at(-1);
+        const row = {quantity:'',unit:'',description:'',issues:[]};
+        page.lines.push(row);
+        const item = addRow(page,row);
+        item.open = true;
+        panel.append(add);
+        item.querySelector('input').focus();
+      };
+      panel.append(add);
+      form.append(panel);
+    }
+    const save = action('outline','Aplicar correções');
+    save.type = 'submit';
+    form.append(save);
+    form.onsubmit = event => {
+      event.preventDefault();
+      for (const doc of drafts) changes.set(doc.id,doc);
+      adjustments.open = false;
+      refresh();
+      heading.scrollIntoView();
+    };
+  }
+  adjustments.ontoggle = () => {
+    if (adjustments.open) correct();
+    show(step,false);
+  };
+  function refresh() {
+    const documents = sources.map(doc => changes.get(doc.id) ?? doc);
+    data = mobileList(documents, state.route, ui.date.value);
+    const key = JSON.stringify([documents.map(d => d.id), data, pending, state.route, ui.date.value]);
+    if (key !== signature) {
+      accepted.checked = false;
+      if (!state.guides.length) {
+        oldText.textContent = '';
+        previous.hidden = true;
+      } else if (edited && editor.value !== data.text && data.text !== previousKeys) {
+        oldText.textContent = editor.value;
+        previous.hidden = false;
+      }
+      if (!documents.length || previousKeys !== data.text) {
+        edited = false;
+        editor.value = data.text;
+      }
+      previousKeys = data.text;
+      signature = key;
+      if (step === 4) step = 3;
+    }
+    const problems = accepted.checked ? mobileList(documents,state.route,ui.date.value,true).errors : data.errors;
+    locked = pending || !documents.length || !!problems.length;
+    warning.textContent = [...problems, ...(pending ? ['Há guias por analisar. Volta às guias.'] : [])].join('\n');
+    pendingNotice.textContent = documents.length ? warning.textContent : '';
+    if (step > 2 && !documents.length) step = 2;
+    show(step,false);
+  }
+  accepted.onchange = refresh;
+  function validateDraft() {
+    if (step !== 3 || !data?.text || locked) return '';
+    const text = editor.value;
+    const date = data.loadingDate.split('-').reverse().join('/');
+    if (!text.includes(date)) return 'Confere a data de carregamento. Para a alterar, corrige a data nas guias e na rota.';
+    let index = -1;
+    const lines = text.split('\n').map(line => line.trim().toUpperCase());
+    for (const place of state.route) {
+      const stop = (place === 'Valence' ? 'Valence / Lyon' : place).toUpperCase();
+      index = lines.indexOf(stop,index+1);
+      if (index < 0 || !lines[index+1]) return 'Mantém cada destino e os materiais pela ordem da rota.';
+    }
+    return '';
+  }
+  async function attach(files) {
+    if (state.analyzing || preparing || !files.length) return;
+    const batch = generation;
+    const ready = [], notices = [];
+    const start = performance.now();
+    preparing = true;
+    show(step,false);
+    analysisControls();
+    setMessage(ui['file-error'],'A preparar as fotografias…');
     try {
-      await navigator.clipboard.writeText(editor.value);
-      status.textContent = 'Lista copiada.';
+      for (const file of files) {
+        if (batch !== generation) return;
+        if (!/\.(?:heic|heif|jpg|jpeg|png)$/i.test(file.name) && !/^image\/(?:heic|heif)$/i.test(file.type)) {
+          ready.push(file);
+          continue;
+        }
+        const image = new Image();
+        try {
+          const { preparePhoto } = await import('./remote/images.mjs');
+          const result = await preparePhoto(file,image);
+          const extension = result.file.type === 'image/png' ? '.png' : '.jpg';
+          ready.push(result.file === file && /\.(jpe?g|png)$/i.test(file.name) ? file :
+            new File([result.file],file.name.replace(/\.[^.]*$/,'') + extension,{type:result.file.type,lastModified:file.lastModified}));
+          if (result.notice) notices.push(result.notice);
+        } catch {
+          notices.push(file.name + ' · Não foi possível ler a fotografia. Seleciona uma cópia JPEG ou PNG.');
+        } finally {
+          if (image.src.startsWith('blob:')) URL.revokeObjectURL(image.src);
+        }
+      }
+      if (batch !== generation) return;
+      imageMs += Math.round(performance.now()-start);
+      attachGuides(ready);
+      if (notices.length) setMessage(ui['file-error'],[ui['file-error'].textContent,...notices].filter(Boolean).join('\n'));
+    } finally {
+      if (batch === generation) {
+        preparing = false;
+        show(step,false);
+        analysisControls();
+      }
+    }
+  }
+  next.onclick = () => show(2);
+  back.onclick = () => {
+    if (adjustments.open) adjustments.open = false;
+    show(step - 1);
+  };
+  check.onclick = () => show(3);
+  approve.onclick = () => {
+    if (!approve.disabled && !adjustments.open && !locked && !validateDraft()) show(4);
+  };
+  editor.oninput = () => {
+    edited = true;
+    if (accepted.checked) {
+      accepted.checked = false;
+      refresh();
+    }
+    show(3,false);
+  };
+  async function copyAll() {
+    const value = editor.value;
+    try {
+      await navigator.clipboard.writeText(value);
+      if (step !== 4 || value !== editor.value) return;
+      copyReady = true;
+      status.textContent = longMail ? 'Lista copiada. Abre o email e cola o texto no corpo da mensagem.' : 'Lista copiada.';
     } catch {
+      if (step !== 4 || value !== editor.value) return;
       editor.focus();
       editor.select();
-      status.textContent = 'Usa a opção Copiar do telemóvel.';
+      // A manual copy still needs a way to open the addressed draft.
+      copyReady = true;
+      status.textContent = 'Usa a opção Copiar do telemóvel e depois cola o texto na mensagem.';
+    }
+  }
+  copy.onclick = copyAll;
+  mail.onclick = event => {
+    if (step !== 4 || !mail.hasAttribute('href')) return event.preventDefault();
+    if (longMail && !copyReady) {
+      event.preventDefault();
+      copyAll();
     }
   };
   fresh.onclick = () => {
@@ -1421,31 +1653,38 @@ function createPhoneFlow(startNewList) {
     }
   };
   ui['custom-toggle'].addEventListener('click', () => show(step,false));
+  ui['custom-name'].addEventListener('input', () => show(step,false));
   small.addEventListener('change', () => show(step,false));
   show(1,false);
   return {
-    finish() { if (small.matches) show(data?.text && !state.failedAnalysis ? 3 : 2); },
-    review(documents, pending) {
-      data = mobileList(documents, state.route, ui.date.value);
-      const key = JSON.stringify([documents.map(d => d.id), data, pending, state.route, ui.date.value]);
-      if (key !== signature) {
-        if (!state.guides.length) {
-          oldText.textContent = '';
-          previous.hidden = true;
-        } else if (edited) {
-          oldText.textContent = editor.value;
-          previous.hidden = false;
-        }
-        edited = false;
-        signature = key;
-        editor.value = data.text;
-        if (step === 4) step = 3;
-      }
-      locked = pending || !documents.length || !!data.errors.length;
-      warning.textContent = [...data.errors, ...(pending ? ['Há guias por analisar. Volta às guias.'] : [])].join('\n');
-      pendingNotice.textContent = documents.length ? warning.textContent : '';
-      if (step > 2 && !data.text) step = 2;
-      show(step,false);
+    attach, get preparing() { return preparing; }, get imageMs() { return imageMs; },
+    canAnalyze() { return step === 2 && state.route.length > 0; },
+    elapsed(value) { elapsed.textContent = 'Análise · ' + value; },
+    reset() {
+      generation++;
+      imageMs = 0;
+      preparing = false;
+      changes.clear();
+      sources = [];
+      signature = undefined;
+      step = 1;
+      adjustments.open = false;
+      form.replaceChildren();
+      form.onsubmit = null;
+      oldText.textContent = previousKeys = '';
+      previous.hidden = true;
+      data = undefined;
+      subject.textContent = elapsed.textContent = editor.value = status.textContent = '';
+      mail.removeAttribute('href');
+      accepted.checked = edited = copyReady = false;
+      performance.clearMeasures('granitrans-mobile');
+    },
+    finish() { if (small.matches) show(sources.length && !state.failedAnalysis ? 3 : 2); },
+    review(documents, incomplete) {
+      sources = documents;
+      pending = incomplete;
+      for (const id of changes.keys()) if (!sources.some(doc => doc.id === id)) changes.delete(id);
+      refresh();
     },
   };
 }

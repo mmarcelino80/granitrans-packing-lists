@@ -35,6 +35,7 @@ APP_FILES = {
     "styles.css": "text/css; charset=utf-8",
     "guide-preview.css": "text/css; charset=utf-8",
     "guide-preview.mjs": SCRIPT,
+    "remote/images.mjs": SCRIPT,
     "assets/pdfjs/pdf.mjs": SCRIPT,
     "assets/pdfjs/pdf.worker.mjs": SCRIPT,
     "assets/pdfjs/pdf.renderer.mjs": SCRIPT,

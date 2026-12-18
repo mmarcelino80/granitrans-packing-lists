@@ -48,9 +48,16 @@ O desktop processa até três pedidos simultâneos e conserva a ordem dos anexos
 
 A aplicação reconhece as unidades pela designação, separa as quantidades físicas das áreas suplementares e soma os artigos equivalentes. Lyon e Valence identificam o mesmo armazém. França é uma observação. O destino final passa a ser a descarga física quando não há outro destino indicado nem dúvidas. Confira sempre os artigos, os tratamentos e os avisos com as guias originais.
 
-No telemóvel, mantenha o fluxo da v0.2. Selecione a ordem das descargas francesas, analise as guias e aprove o TXT bilingue antes de preparar o email.
+## Telemóvel · v0.5.0
 
-Esta revisão inclui código do Worker e da interface. A publicação de ambos depende de aprovação. O lançador privado usa resultados sintéticos no modo predefinido.
+Abra a mesma aplicação no Safari do iPhone ou no Chrome do Android. Adicione-a ao ecrã principal. Se o sistema abrir a autenticação numa janela separada e não regressar à aplicação, utilize o navegador normal.
+
+1. Toque nos destinos pela ordem de descarga. Valence e Lyon representam a mesma paragem. Se a data faltar, confirme-a com as guias.
+2. Fotografe ou selecione os ficheiros. Para HEIC, o dispositivo precisa de conseguir ler a imagem. Em caso de incompatibilidade use JPEG. Só **Analisar guias** inicia a leitura. A autenticação usa o endereço profissional autorizado. Mantenha esta janela aberta durante o trabalho.
+3. Confira a lista bilingue. Use **Corrigir dados das guias** para resolver divergências antes de editar o texto final. Se uma leitura falhar, pode rever os resultados anteriores. Resolva as pendências antes de aprovar.
+4. **Abrir email** prepara a mensagem para o destinatário de logística. Para mensagens extensas, use **Copiar texto**, abra o email e cole a lista no corpo. Confira o conteúdo antes de enviar no cliente de correio. A aplicação não envia emails automaticamente.
+
+O lançador privado usa resultados sintéticos no modo predefinido.
 
 ## Preparar uma expedição no modo manual local
 
@@ -93,7 +100,7 @@ Os ícones são do Bootstrap Icons 1.13.1, com a licença em `assets/bootstrap-i
 
 ## Identidade visual
 
-O cabeçalho usa o logótipo oficial fornecido em `Logotipo GRANITRANS.png`. O ficheiro para desktop exclui o endereço do site. No telemóvel, o cabeçalho usa apenas o recorte do símbolo oficial ao lado do separador e do título.
+O cabeçalho usa o logótipo oficial fornecido em `Logotipo GRANITRANS.png`. O ficheiro para desktop exclui o endereço do site. No fluxo mobile publicado, o cabeçalho apresenta Packing List e a versão, sem logótipo.
 
 O desktop usa o camião branco sobre vermelho uniforme com o símbolo oficial. O manifesto e o favicon referem ficheiros versionados de 16, 24, 32, 48, 192 e 512 píxeis. Para os regenerar, depois de instalar as dependências do Worker, execute `node tools/build-pwa-icons.mjs <caminho-do-PNG-aprovado>`. O manifesto mobile, o favicon mobile e o atalho iOS conservam os recursos da v0.2. A identidade, o endereço inicial e o âmbito da aplicação instalada continuam em `/granitrans-packing-lists/`.
 

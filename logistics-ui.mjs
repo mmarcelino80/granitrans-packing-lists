@@ -7,7 +7,7 @@ import { loadSummary, readLoad, normalizeChanges } from './desktop-totals.mjs';
 import { normalizeEditedArticle } from './catalog-match.mjs';
 
 export const small = matchMedia(document.documentElement.classList.contains('desktop-pwa')
-  ? 'not all' : '(max-width: 860px)');
+  ? 'not all' : document.documentElement.classList.contains('handset') ? 'all' : '(max-width: 860px)');
 const make = (tag, value) => Object.assign(document.createElement(tag), { textContent: value });
 
 function download(bytes, name, type) {
@@ -265,6 +265,13 @@ export function createLogisticsUI(container, context, onReviewChange = () => {},
     }
     const documents = [...unique.values()];
     if (mobile && phone) {
+      if (!guides.length) {
+        drafts.clear();
+        states.clear();
+        cards.replaceChildren();
+        notices.replaceChildren();
+        status.textContent = '';
+      }
       phone.review(documents, guides.some(file => !files.has(file)));
       return;
     }

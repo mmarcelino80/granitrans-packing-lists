@@ -165,7 +165,8 @@ function notesFor(row, language) {
   const classification = notes.find((note) => ['stock', 'encomenda'].includes(normalized(note)));
   const client = row.client ? (language === 'pt-fr' ? 'client ' : 'cliente ') + row.client : null;
   return [
-    client ?? translateLogisticsText(classification?.toUpperCase(), language, row),
+    client,
+    (!client || row.keepClassification) && translateLogisticsText(classification?.toUpperCase(), language, row),
     ...notes.filter((note) => note !== classification).map((note) =>
       translateLogisticsText(standaloneNotes.has(normalized(note)) ? note.toUpperCase() : note, language, row)),
   ].filter(Boolean).join('; ');
@@ -462,6 +463,9 @@ export function organizeGuides(documents, {
       guide = normalizeGuide(guide, unloading ?? {}, catalog, phases, original, override);
     }
     const { warnings } = group;
+    // Only the phone's explicit confirmation can resolve source ambiguities
+    // and printed totals. Missing fields remain in the blocking list.
+    const confirmable = mobile && freeStop ? (group.confirmable ??= []) : warnings;
     const previousWarnings = warnings.length;
     if (!mobile && guide.qrNote) warnings.push(tag(guide.qrNote +
       ' QR: ' + guide.qrNumbers.join(', ') + ' · leitura: ' + (guide.printedReading || '—')));
@@ -486,16 +490,21 @@ export function organizeGuides(documents, {
       : disputed('loadingWarehouse') ? undefined : warehouse(guide.loadingWarehouse);
     const loadingLabel = loadingWarehouse && warehouseInfo(guide.loadingWarehouse).label;
     if (!loadingWarehouse) warnings.push(tag('Local de carga por confirmar.'));
-    const report = (issues, prefix = '') => warnings.push(...issues
+    const report = (issues, prefix = '') => confirmable.push(...issues
       .filter(({ field }) => field !== 'guideNumber' && (mobile || field !== 'loadingDate'))
-      .map(({ detail, field }) => tag(prefix + (detail || field))));
+      .map(({ detail, field }) => tag(prefix + (detail || (mobile && freeStop ? 'Leitura por conferir.' : field)))));
     report(guide.issues);
     if (mobile) {
       const totalsGuide = { ...guide, pages: guide.pages.map((page) => ({
         ...page, lines: page.lines.map((row) => ({ ...row, destination: mobileStop(row.destination) ?? unload })),
       })) };
-      for (const total of reviewTotals(prepareReview({ documents: [totalsGuide] }, MOBILE_WAREHOUSE_NAMES)).declared) {
-        if (total.status !== 'match') warnings.push(tag('Um total impresso diverge das quantidades lidas.'));
+      const names = freeStop ? [...MOBILE_WAREHOUSE_NAMES, ...route] : MOBILE_WAREHOUSE_NAMES;
+      for (const total of reviewTotals(prepareReview({ documents: [totalsGuide] }, names)).declared) {
+        if (total.status !== 'match') {
+          const detail = freeStop ? ' Impresso ' + (total.quantity || '?') + ' ' + total.unit +
+            ', calculado ' + (total.calculated ?? '?') + ' ' + total.unit + '.' : '';
+          confirmable.push(tag('Um total impresso diverge das quantidades lidas.' + detail));
+        }
       }
     } else {
       warnings.push(...desktopTotalsWarnings({ ...guide, totals: [] }).map(tag));
@@ -506,9 +515,9 @@ export function organizeGuides(documents, {
       report(page.issues, prefix);
       for (const row of page.lines) {
         count++;
-        const location = mobile ? prefix : prefix + 'linha ' + row.lineNumber + ' — ';
+        const location = mobile && !freeStop ? prefix : prefix + 'linha ' + row.lineNumber + ' — ';
         report(row.issues, location);
-        const uncertain = row.issues.some(({ field }) => field === 'destination');
+        const uncertain = row.issues.some(({ field }) => field === 'destination') && !(freeStop && row.destination);
         const destination = mobile
           ? uncertain ? undefined : row.destination ? mobileStop(row.destination) : unload
           : row.destination;
@@ -518,7 +527,7 @@ export function organizeGuides(documents, {
           warnings.push(tag(location + 'Destino final por confirmar.'));
         }
         if (!quantity(row.quantity) || !clean(row.unit) || !clean(row.description)) {
-          if (mobile) warnings.push(tag(prefix + 'Quantidade, unidade ou descrição por confirmar.'));
+          if (mobile) warnings.push(tag(location + 'Quantidade, unidade ou descrição por confirmar.'));
           else {
             for (const [field, missing, message] of [
               ['quantity', !quantity(row.quantity), 'Quantidade por confirmar.'],
@@ -568,7 +577,7 @@ export function organizeGuides(documents, {
         ...desktopDocument(rows, language, loadingDate), warnings: [...new Set(warnings)] };
     }
 
-    if (freeStop) return { ...result, warnings };
+    if (freeStop) return { ...result, warnings, confirmable: group.confirmable };
     // Keep the French mobile TXT workflow and its original totals independent.
     const valid = rows.filter((row) => row.quantity !== '?' && row.unit);
     const materials = [...groupRows(valid, language), ...rows.filter((row) => !valid.includes(row)).map((row) => localizedRow(row, language))];
@@ -582,44 +591,92 @@ export function organizeGuides(documents, {
   return { results, blocked };
 }
 
+const mobileUnit = unit => {
+  const value = clean(unit);
+  if (/^(?:m\s*(?:2|²|\^2)|metros? quadrados?)$/iu.test(value)) return 'm²';
+  if (/^chs?\.?$/iu.test(value)) return 'Chapa';
+  return canonicalLogisticsUnit(value);
+};
+
+// Keep the thickness printed in the designation. Never append an independent
+// thickness measurement (the adjacent "Esp" column may describe something else).
+function mobileDesignation(row) {
+  let label = clean(row.description);
+  if (!label) return '';
+  for (const extra of [row.commercialName, row.finish, row.reference].map(clean).filter(Boolean)) {
+    const term = normalized(extra).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const present = new RegExp('(?<![\\p{L}\\p{N}])' + term + '(?![\\p{L}\\p{N}])', 'u');
+    if (!present.test(normalized(label))) label += ' ' + extra;
+  }
+  return label;
+}
+
 // One draft for the entire truck. Keep the physical stop distinct from onward routing.
-export function mobileList(documents, route, date) {
+export function mobileList(documents, route, date, confirmed = false) {
+  const errors = [], warnings = [];
   const match = value => warehouse(value) || route.find(stop => normalized(stop) === normalized(value));
+  const totals = entries => (entries ?? []).filter(t => mobileUnit(t.unit) !== 'm²')
+    .map(t => ({...t, unit:mobileUnit(t.unit), destination:match(t.destination) || t.destination}));
+  const stops = route.map(stop => normalized(warehouse(stop) || stop));
+  if (!stops.length || stops.includes('') || stops.length !== new Set(stops).size) {
+    errors.push('Escolhe pelo menos uma descarga e elimina os destinos repetidos.');
+  }
   const sources = documents.map(doc => ({
     ...doc,
     loadingWarehouse: warehouse(doc.loadingWarehouse) || doc.loadingWarehouse,
     unloadingWarehouse: match(doc.unloadingWarehouse) || doc.unloadingWarehouse,
-    pages: doc.pages.map(page => ({...page, lines: page.lines.map(row => ({
-      ...row, destination: match(row.destination) || row.destination,
-    }))})),
+    totals: totals(doc.totals),
+    pages: doc.pages.map(page => ({
+      ...page, totals:totals(page.totals),
+      lines: page.lines.flatMap((row, i) => {
+        const unit = mobileUnit(row.unit);
+        if (unit === 'm²') {
+          warnings.push(doc.name + ', p. ' + page.page + ', linha ' + (i + 1) +
+            ' — Área em m² excluída. Confere a quantidade física na guia.');
+          return [];
+        }
+        return [{
+          ...row, lineNumber:i + 1, unit, keepClassification:true, description:mobileDesignation(row),
+          destination:match(row.destination) || clean(row.destination),
+        }];
+      }),
+    })),
   }));
   const {results, blocked} = organizeGuides(sources, {mobile:true, route, date, freeStop:true});
-  const errors = [...blocked, ...results.flatMap(r => r.warnings)];
-  const dates = new Set(results.map(r => r.loadingDate).filter(Boolean));
-  if (dates.size > 1) errors.push('As datas das descargas não coincidem.');
-  const loadingDate = dates.size === 1 ? [...dates][0] : date;
-  if (date && loadingDate !== date) errors.push('Confira a data selecionada com a data das guias.');
-  if (!validDate(loadingDate)) errors.push('Indique a data de carga.');
+  errors.push(...blocked, ...results.flatMap(r => r.warnings));
+  warnings.push(...results.flatMap(r => r.confirmable));
+  const dates = new Set(sources.map(doc => doc.loadingDate).filter(Boolean));
+  if (dates.size > 1) errors.push('As datas das guias não coincidem.');
+  if (date && [...dates].some(d => d !== date)) errors.push('Confere a data selecionada com a data das guias.');
+  const selected = date || (dates.size === 1 ? [...dates][0] : '');
+  const loadingDate = validDate(selected) ? selected : '';
+  if (!loadingDate) errors.push('Indica uma data de carregamento válida.');
   const label = loadingDate ? formatDate(loadingDate) : '—';
   const sections = [];
+  const location = name => name === 'Valence' ? 'Valence / Lyon' : name;
   for (const stop of route) {
     const group = results.find(r => r.unloading === stop);
     if (!group?.rows.length) {
-      errors.push('Falta uma guia para ' + stop + '.');
+      errors.push('Falta uma guia com materiais para ' + stop + '.');
       continue;
     }
-    const valid = group.rows.filter(r => r.quantity !== '?' && r.unit && r.description);
-    const lines = language => groupRows(valid, language).map(row => {
-      const onward = row.destination === stop ? '' : (language === 'pt' ? 'Para ' : 'Pour ') + row.destination;
+    const ready = row => row.quantity !== '?' && row.unit;
+    const valid = group.rows.filter(ready);
+    const incomplete = group.rows.filter(row => !ready(row));
+    const lines = language => [
+      ...groupRows(valid, language), ...incomplete.map(row => localizedRow(row, language)),
+    ].map(row => {
+      const onward = row.destination === stop ? '' : (language === 'pt' ? 'Para ' : 'Pour ') + location(row.destination);
       const notes = [row.notes, onward].filter(Boolean).join('; ');
-      return [row.quantity, row.unit, row.description].join(' ') + (notes ? ' (' + notes + ')' : '');
+      return [row.quantity, row.unit || '[Unidade por confirmar]', row.description].join(' ') + (notes ? ' (' + notes + ')' : '');
     }).join('\n');
-    sections.push(stop.toUpperCase() + '\n' + lines('pt') + '\n\n' + lines('pt-fr'));
+    sections.push(location(stop).toUpperCase() + '\n' + lines('pt') + '\n\n' + lines('pt-fr'));
   }
-  const subject = ['Packing List', label, route.join(' / ')].join(' — ');
+  const subject = ['Packing List', label, route.map(location).join(' / ')].join(' — ');
   const text = sections.length ? ['Bom dia / Bonjour', 'Data de carga / Date de chargement — ' + label,
     ...sections, 'Obrigado / Merci'].join('\n\n') : '';
-  return {subject, text, errors:[...new Set(errors)]};
+  if (!confirmed) errors.push(...warnings);
+  return {subject, text, loadingDate, errors:[...new Set(errors)], warnings:[...new Set(warnings)]};
 }
 
 export function mobileEmail(subject, text) {
