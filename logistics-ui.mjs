@@ -231,7 +231,7 @@ function guideEditor(result, sources, corrections, draft, output, changed, busy,
   return { details, issue, multiple };
 }
 
-export function createLogisticsUI(container, context, onReviewChange = () => {}) {
+export function createLogisticsUI(container, context, onReviewChange = () => {}, phone) {
   const drafts = new Map();
   const files = new Map();
   const corrections = new Map();
@@ -264,6 +264,10 @@ export function createLogisticsUI(container, context, onReviewChange = () => {})
       for (const id of map.keys()) if (!unique.has(id)) map.delete(id);
     }
     const documents = [...unique.values()];
+    if (mobile && phone) {
+      phone.review(documents, guides.some(file => !files.has(file)));
+      return;
+    }
     const start = measure && performance.now();
     const prior = measure && phases.catalogMs;
     const { results, blocked } = organizeGuides(documents, { mobile, route, date, desktopDate, catalog,

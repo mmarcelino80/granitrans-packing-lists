@@ -11,6 +11,8 @@ import {
 } from './packing-list.mjs';
 import { clipboardGuides, collectGuides } from './guides.mjs';
 import * as extractionConfig from './extraction-config.mjs';
+import { warehouse } from './worker/warehouses.mjs';
+import { mobileEmail, mobileList } from './logistics.mjs';
 import { createLogisticsUI, small } from './logistics-ui.mjs';
 import { createCatalogUI } from './catalog-ui.mjs';
 import { createDesktopFiles, batchSummary } from './desktop-files.mjs';
@@ -42,7 +44,7 @@ let emptyDate = localDateValue();
 // The Worker checks the current and previous UTC day. Use the minimum guaranteed window.
 const safeRetryWindow = 24 * 60 * 60 * 1000;
 let extractionClient;
-let logistics;
+let logistics, phone;
 let desktopFiles;
 // This opt-in view exists only in the isolated trial. Nothing opened here
 // may be passed to the extraction bridge, even after a viewport change.
@@ -56,11 +58,11 @@ let guidePreview;
 let previewRequest = 0;
 
 async function previewGuide(file, opener) {
-  if (small.matches || !state.guides.includes(file)) return;
+  if (!state.guides.includes(file)) return;
   const request = ++previewRequest;
   try {
     const { createGuidePreview } = await import('./guide-preview.mjs');
-    if (request !== previewRequest || small.matches || !state.guides.includes(file)) return;
+    if (request !== previewRequest || !state.guides.includes(file)) return;
     guidePreview ??= createGuidePreview({
       files: () => state.guides, remove: removeGuide, canRemove: () => !state.analyzing,
     });
@@ -198,12 +200,20 @@ function addDestination(event) {
   const input = ui['custom-name'];
   let name;
   try {
+    if (phone && small.matches && warehouse(input.value)) {
+      throw new Error('Escolhe o armazém francês na lista. Lyon corresponde a Valence.');
+    }
     name = addCustomDestination([...DEFAULT_DESTINATIONS, ...state.customDestinations], input.value);
   } catch (error) {
     setMessage(ui['custom-error'], error.message);
     input.setAttribute('aria-invalid', 'true');
     input.focus();
     return;
+  }
+  if (phone && small.matches && state.customDestinations.length) {
+    state.route = state.route.filter(stop => !state.customDestinations.includes(stop));
+    state.customDestinations = [];
+    ui['custom-list'].replaceChildren();
   }
   state.customDestinations.push(name);
   const button = action('destination-btn', name);
@@ -214,8 +224,13 @@ function addDestination(event) {
   ui['custom-list'].append(item);
   ui['custom-list'].hidden = false;
   input.value = '';
+  if (phone && small.matches) {
+    ui['custom-destination'].hidden = true;
+    ui['custom-toggle'].setAttribute('aria-expanded','false');
+  }
   changeRoute(name);
-  input.focus();
+  if (!ui['custom-destination'].hidden) input.focus();
+  else button.focus();
 }
 
 function renderGuides() {
@@ -225,7 +240,10 @@ function renderGuides() {
     const item = element('li');
     item.append(icon('file-earmark-text'));
     if (small.matches) {
-      item.append(element('span', 'file-name', file.name));
+      const view = action('file-name', file.name, 'guide-eye');
+      view.setAttribute('aria-label', 'Pré-visualizar ' + file.name);
+      view.onclick = () => previewGuide(file, view);
+      item.append(view);
     } else {
       const name = action('file-name', file.name);
       const eye = action('view-guide', '', 'guide-eye');
@@ -767,7 +785,7 @@ async function analyze(event) {
   closeCamera();
   state.analyzing = true;
   state.failedAnalysis = false;
-  const stopTimer = desktop && startAnalysisTimer(started);
+  const stopTimer = (desktop || phone) && startAnalysisTimer(started);
   const { trialRound, timing } = trial?.begin(files, started) ?? {};
   const selected = (file) => state.guides.includes(file);
   const counts = { completed: 0, failed: 0, reused: 0, durations: [],
@@ -1041,6 +1059,10 @@ async function analyze(event) {
           detail: { loginMs: Math.round(loginMs), requestMs: timings, upstreamMs,
             completedRequestMs:counts.durations, ...phases } });
       }
+      if (!desktop && phone) {
+        stopTimer();
+        phone.finish();
+      }
       setMessage(ui['analysis-status'], status);
     }
   }
@@ -1138,10 +1160,11 @@ if (extractionClient && extractionConfig.logisticsEnabled) {
   for (const node of [ui.materials, ui['continue-manual'], ui.introduction.closest('.intro-card'),
     ui.approve.closest('.document-actions'), document.querySelector('.mobile-nav')]) node.remove();
   ui.preview.replaceWith(container);
+  if (!extractionConfig.cameraTrial) phone = createPhoneFlow(startNewList);
   logistics = createLogisticsUI(container, () => ({
     route: state.route, guides: state.guides, date: ui.date.value, desktopDate, busy: state.analyzing,
     catalog: catalog?.articles, fingerprint:file => desktopFiles?.get(file)?.id,
-  }), renderGuides);
+  }), renderGuides, phone);
   // A retry that never left this browser still requires the main analysis
   // button and a fresh choice of trial round, never an inline retry action.
   desktopFiles = createDesktopFiles({state, logistics, redraw:renderGuides});
@@ -1281,3 +1304,148 @@ function prepareTrialReview() {
 renderMaterials();
 refreshDocument();
 analysisControls();
+
+// Steps are presentation state only. The existing authenticated analysis button
+// remains the sole entry point for sending files.
+function createPhoneFlow(startNewList) {
+  const root = document.querySelector('.workspace');
+  const label = element('div','phone-progress');
+  label.setAttribute('role','status');
+  const version = document.querySelector('.app-version');
+  const desktopVersion = version.textContent;
+  const title = document.querySelector('.route-section h2');
+  const hint = element('p','helper-text','Toca nos armazéns pela ordem de chegada.');
+  title.after(hint);
+  const review = element('section','phone-review');
+  const heading = element('h2');
+  const previous = element('details');
+  const oldText = element('pre');
+  previous.append(element('summary', '', 'Texto anterior à alteração das guias ou da rota'), oldText);
+  previous.hidden = true;
+  const pendingNotice = element('p','field-error phone-pending');
+  ui['analysis-status'].after(pendingNotice);
+  const warning = element('p','field-error');
+  warning.setAttribute('role','alert');
+  const editor = element('textarea');
+  editor.setAttribute('aria-label','Packing List em português e francês');
+  editor.spellcheck = false;
+  const subject = element('p');
+  const info = element('p','helper-text');
+  const copy = action('outline','Copiar texto');
+  const mail = element('a','primary','Abrir email');
+  const fresh = action('outline','Novo Packing List');
+  const nav = element('div','phone-buttons');
+  const next = action('primary','Continuar para as guias →');
+  const back = action('outline','Voltar');
+  const check = action('outline','Conferir lista');
+  const approve = action('primary','Aprovar lista');
+  const status = element('p','helper-text');
+  status.setAttribute('role','status');
+  review.append(heading, warning, subject, editor, previous, info, status);
+  root.before(label);
+  root.after(review, nav);
+  nav.append(back, next, check, approve, mail, copy, fresh);
+  const valence = document.querySelector('[data-destination="Valence"]');
+  let step = 1, data, signature, locked = true, edited = false;
+  function show(value, scroll=true) {
+    step = value;
+    const active = small.matches;
+    const busy = state.analyzing;
+    document.body.classList.toggle('phone-flow', active);
+    label.hidden = nav.hidden = hint.hidden = pendingNotice.hidden = !active;
+    version.textContent = active ? 'v0.5.0' : desktopVersion;
+    if (!active) {
+      oldText.textContent = '';
+      previous.hidden = true;
+      review.hidden = true;
+      mail.removeAttribute('href');
+      step = Math.min(step, 3);
+      return;
+    }
+    document.body.dataset.step = String(step);
+    label.textContent = 'Passo ' + step + ' de 4';
+    label.style.setProperty('--progress', step * 25 + '%');
+    title.textContent = 'Ordem de descarga:';
+    ui['custom-name'].placeholder = 'Ex. Nantes';
+    ui['custom-toggle'].hidden = state.customDestinations.some(stop => state.route.includes(stop));
+    valence.textContent = 'Valence / Lyon';
+    document.querySelector('#route-summary strong').textContent = 'Rota selecionada';
+    for (const button of document.querySelectorAll('[data-destination]')) {
+      const index = state.route.indexOf(button.dataset.destination);
+      button.dataset.order = index < 0 ? '' : String(index + 1);
+    }
+    ui['route-text'].textContent = state.route.map(place => place === 'Valence' ? 'Valence / Lyon' : place).join(' → ');
+    next.hidden = step !== 1;
+    next.disabled = !state.route.length || busy || !ui['custom-destination'].hidden;
+    back.hidden = step === 1;
+    back.disabled = busy;
+    check.hidden = step !== 2 || !data?.text || busy;
+    review.hidden = step < 3;
+    heading.textContent = step === 4 ? 'Preparar email' : 'Conferir lista';
+    approve.hidden = step !== 3;
+    approve.disabled = locked || busy || !editor.value.trim();
+    editor.readOnly = step === 4;
+    subject.hidden = mail.hidden = copy.hidden = step !== 4;
+    fresh.hidden = busy || !state.guides.length;
+    info.textContent = step === 4
+      ? 'Confirma o envio na aplicação de email. Se faltar texto, usa «Copiar texto» e cola a lista completa na mensagem.'
+      : 'Confere o texto em português e francês antes de aprovar.';
+    if (step === 4) {
+      subject.textContent = 'Para ' + recipient + '\nAssunto · ' + data.subject;
+      mail.href = mobileEmail(data.subject, editor.value);
+    } else mail.removeAttribute('href');
+    if (scroll) {
+      status.textContent = '';
+      window.scrollTo(0,0);
+    }
+  }
+  next.onclick = () => show(2);
+  back.onclick = () => show(step - 1);
+  check.onclick = () => show(3);
+  approve.onclick = () => { if (!approve.disabled) show(4); };
+  editor.oninput = () => { edited = true; show(3,false); };
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(editor.value);
+      status.textContent = 'Lista copiada.';
+    } catch {
+      editor.focus();
+      editor.select();
+      status.textContent = 'Usa a opção Copiar do telemóvel.';
+    }
+  };
+  fresh.onclick = () => {
+    if (!state.analyzing && window.confirm('Eliminar as guias e o texto desta lista e iniciar outra?')) {
+      startNewList();
+      show(1);
+    }
+  };
+  ui['custom-toggle'].addEventListener('click', () => show(step,false));
+  small.addEventListener('change', () => show(step,false));
+  show(1,false);
+  return {
+    finish() { if (small.matches) show(data?.text && !state.failedAnalysis ? 3 : 2); },
+    review(documents, pending) {
+      data = mobileList(documents, state.route, ui.date.value);
+      const key = JSON.stringify([documents.map(d => d.id), data, pending, state.route, ui.date.value]);
+      if (key !== signature) {
+        if (!state.guides.length) {
+          oldText.textContent = '';
+          previous.hidden = true;
+        } else if (edited) {
+          oldText.textContent = editor.value;
+          previous.hidden = false;
+        }
+        edited = false;
+        signature = key;
+        editor.value = data.text;
+        if (step === 4) step = 3;
+      }
+      locked = pending || !documents.length || !!data.errors.length;
+      warning.textContent = [...data.errors, ...(pending ? ['Há guias por analisar. Volta às guias.'] : [])].join('\n');
+      pendingNotice.textContent = documents.length ? warning.textContent : '';
+      if (step > 2 && !data.text) step = 2;
+      show(step,false);
+    },
+  };
+}

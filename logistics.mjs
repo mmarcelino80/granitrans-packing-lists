@@ -425,8 +425,10 @@ function desktopHeaders(documents, overrides, corrections) {
 }
 
 export function organizeGuides(documents, {
-  mobile = false, route = [], date = '', desktopDate = '', catalog, phases, overrides, corrections,
+  mobile = false, freeStop = false, route = [], date = '', desktopDate = '', catalog, phases, overrides, corrections,
 } = {}) {
+  const mobileStop = value => mobileWarehouse(value) ||
+    (freeStop && route.includes(value) && !warehouse(value) ? value : undefined);
   const groups = new Map();
   const blocked = [];
   const sourceIds = new Set();
@@ -443,9 +445,9 @@ export function organizeGuides(documents, {
       ? guide.issues.some((issue) => issue.field === field) || guide.pages[0]?.issues.some((issue) => issue.field === field)
       : disputedField(guide, field);
     const unloading = mobile || disputed('unloadingWarehouse') ? undefined : warehouseInfo(guide.unloadingWarehouse);
-    const unload = mobile ? mobileWarehouse(guide.unloadingWarehouse) : unloading?.id;
+    const unload = mobile ? mobileStop(guide.unloadingWarehouse) : unloading?.id;
     const tag = (message) => `${guide.name}: ${message}`;
-    if (!unload || (mobile && (!french.has(unload) || !route.includes(unload)))) {
+    if (!unload || (mobile && ((!french.has(unload) && !(freeStop && !warehouse(unload))) || !route.includes(unload)))) {
       blocked.push(tag(!unload ? 'Local de descarga por confirmar.' : 'A descarga não faz parte da rota francesa selecionada.'));
       if (mobile) continue;
     }
@@ -490,7 +492,7 @@ export function organizeGuides(documents, {
     report(guide.issues);
     if (mobile) {
       const totalsGuide = { ...guide, pages: guide.pages.map((page) => ({
-        ...page, lines: page.lines.map((row) => ({ ...row, destination: mobileWarehouse(row.destination) ?? unload })),
+        ...page, lines: page.lines.map((row) => ({ ...row, destination: mobileStop(row.destination) ?? unload })),
       })) };
       for (const total of reviewTotals(prepareReview({ documents: [totalsGuide] }, MOBILE_WAREHOUSE_NAMES)).declared) {
         if (total.status !== 'match') warnings.push(tag('Um total impresso diverge das quantidades lidas.'));
@@ -508,7 +510,7 @@ export function organizeGuides(documents, {
         report(row.issues, location);
         const uncertain = row.issues.some(({ field }) => field === 'destination');
         const destination = mobile
-          ? uncertain ? undefined : row.destination ? mobileWarehouse(row.destination) : unload
+          ? uncertain ? undefined : row.destination ? mobileStop(row.destination) : unload
           : row.destination;
         const resolved = destination && (!mobile || destination !== 'Logística');
         if (!mobile && !resolved) group.incomplete = true;
@@ -566,6 +568,7 @@ export function organizeGuides(documents, {
         ...desktopDocument(rows, language, loadingDate), warnings: [...new Set(warnings)] };
     }
 
+    if (freeStop) return { ...result, warnings };
     // Keep the French mobile TXT workflow and its original totals independent.
     const valid = rows.filter((row) => row.quantity !== '?' && row.unit);
     const materials = [...groupRows(valid, language), ...rows.filter((row) => !valid.includes(row)).map((row) => localizedRow(row, language))];
@@ -577,4 +580,50 @@ export function organizeGuides(documents, {
     return { ...result, text, warnings: [...new Set(warnings)] };
   });
   return { results, blocked };
+}
+
+// One draft for the entire truck. Keep the physical stop distinct from onward routing.
+export function mobileList(documents, route, date) {
+  const match = value => warehouse(value) || route.find(stop => normalized(stop) === normalized(value));
+  const sources = documents.map(doc => ({
+    ...doc,
+    loadingWarehouse: warehouse(doc.loadingWarehouse) || doc.loadingWarehouse,
+    unloadingWarehouse: match(doc.unloadingWarehouse) || doc.unloadingWarehouse,
+    pages: doc.pages.map(page => ({...page, lines: page.lines.map(row => ({
+      ...row, destination: match(row.destination) || row.destination,
+    }))})),
+  }));
+  const {results, blocked} = organizeGuides(sources, {mobile:true, route, date, freeStop:true});
+  const errors = [...blocked, ...results.flatMap(r => r.warnings)];
+  const dates = new Set(results.map(r => r.loadingDate).filter(Boolean));
+  if (dates.size > 1) errors.push('As datas das descargas não coincidem.');
+  const loadingDate = dates.size === 1 ? [...dates][0] : date;
+  if (date && loadingDate !== date) errors.push('Confira a data selecionada com a data das guias.');
+  if (!validDate(loadingDate)) errors.push('Indique a data de carga.');
+  const label = loadingDate ? formatDate(loadingDate) : '—';
+  const sections = [];
+  for (const stop of route) {
+    const group = results.find(r => r.unloading === stop);
+    if (!group?.rows.length) {
+      errors.push('Falta uma guia para ' + stop + '.');
+      continue;
+    }
+    const valid = group.rows.filter(r => r.quantity !== '?' && r.unit && r.description);
+    const lines = language => groupRows(valid, language).map(row => {
+      const onward = row.destination === stop ? '' : (language === 'pt' ? 'Para ' : 'Pour ') + row.destination;
+      const notes = [row.notes, onward].filter(Boolean).join('; ');
+      return [row.quantity, row.unit, row.description].join(' ') + (notes ? ' (' + notes + ')' : '');
+    }).join('\n');
+    sections.push(stop.toUpperCase() + '\n' + lines('pt') + '\n\n' + lines('pt-fr'));
+  }
+  const subject = ['Packing List', label, route.join(' / ')].join(' — ');
+  const text = sections.length ? ['Bom dia / Bonjour', 'Data de carga / Date de chargement — ' + label,
+    ...sections, 'Obrigado / Merci'].join('\n\n') : '';
+  return {subject, text, errors:[...new Set(errors)]};
+}
+
+export function mobileEmail(subject, text) {
+  const title = encodeURIComponent(subject.replace(/[\r\n]+/g,' '));
+  const body = encodeURIComponent(text.replace(/\r\n?|\n/g,'\r\n'));
+  return 'mailto:mralo@granitrans.pt?subject=' + title + '&body=' + body;
 }

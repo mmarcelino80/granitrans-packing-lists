@@ -1521,3 +1521,62 @@ html:has(.manual-sheet[open]) { overflow: hidden; }
   margin-top: 10px;
   padding-top: 4px;
 }
+
+/* Mobile 0.5.0 — only the authenticated, narrow layout. */
+.phone-flow { background:white; min-height:100dvh; }
+.phone-flow .brand { justify-content:space-between; min-height:64px; }
+.phone-flow .brand h1 { font-size:1.25rem; }
+.phone-flow .brand-logo, .phone-flow .brand-divider, .phone-flow .logistics-results,
+.phone-flow:not([data-step="1"]) .shipment-card,
+.phone-flow:not([data-step="2"]) .guides-card,
+.phone-flow:is([data-step="3"],[data-step="4"]) .workspace { display:none; }
+html .phone-flow.logistics-mode .app-version { display:block; }
+html .phone-flow.logistics-mode #analysis-timer { display:inline-flex; }
+.phone-flow .workspace, .phone-review, .phone-buttons, .phone-progress {
+  max-width:540px; margin:auto; padding:12px 18px;
+}
+.phone-flow .workspace { display:block; }
+.phone-flow .editor { display:flex; flex-direction:column; gap:18px; }
+.phone-flow :is(.card,.date-section,.route-section) { padding:0; border:0; box-shadow:none; }
+.phone-progress { color:var(--accent); font-size:.9rem; font-weight:700; }
+.phone-progress::before {
+  content:""; display:block; margin:4px 0 16px; height:4px; border-radius:3px;
+  background:repeating-linear-gradient(90deg, transparent 0 calc(25% - 5px),white calc(25% - 5px) 25%),
+    linear-gradient(90deg,var(--accent) var(--progress),var(--line) var(--progress));
+}
+.phone-flow .date-section { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+.phone-flow .date-section label { font-size:.9rem; margin:0; }
+.phone-flow .date-section input { max-width:10rem; min-width:0; }
+.phone-flow .date-section .icon { display:none; }
+.phone-flow .route-section h2, .phone-review h2 { font-size:1.55rem; margin-bottom:8px; }
+.phone-flow .destination-options { grid-template-columns:1fr; gap:10px; }
+.phone-flow #custom-toggle { display:flex; }
+.phone-flow #custom-destination:not([hidden]) { display:block; }
+.phone-flow .destination-btn {
+  display:flex; justify-content:flex-start; gap:13px; padding:10px 15px; min-height:59px;
+  font-size:1.1rem; border-radius:11px; background:white; color:var(--ink); border:1px solid var(--field-line);
+}
+.phone-flow [data-order]::before {
+  content:attr(data-order); display:grid; place-items:center; flex:0 0 28px; height:28px;
+  border-radius:50%; border:1px solid var(--field-line); font-size:.9rem;
+}
+.phone-flow .destination-btn[aria-pressed=true] { border-color:var(--accent); background:#fff5f4; color:var(--accent); }
+.phone-flow [aria-pressed=true][data-order]::before { color:white; background:var(--accent); border-color:var(--accent); }
+.phone-flow .destination-btn[aria-pressed=true]::after { content:"✓"; margin-left:auto; }
+.phone-flow #route-summary { margin-top:22px; }
+.phone-flow #route-text { display:block; font-size:1.1rem; font-weight:bold; margin-top:6px; overflow-wrap:anywhere; }
+.phone-flow .file-name .icon { fill:none; margin-right:6px; }
+.phone-flow #file-list button, .phone-flow .capture-button { min-height:44px; }
+.phone-flow #analyze-guides, .phone-buttons .primary {
+  background:var(--accent); color:white; min-height:52px; border:0; border-radius:11px;
+  padding:12px 16px; font-size:1rem; font-weight:700; display:flex; justify-content:center;
+  align-items:center; text-decoration:none; flex:1 1 auto;
+}
+.phone-buttons {
+  position:sticky; bottom:0; background:white; display:flex; gap:8px; flex-wrap:wrap;
+  padding-bottom:calc(16px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); z-index:2;
+}
+.phone-buttons button { min-height:46px; }
+.phone-review textarea { width:100%; min-height:42dvh; padding:12px; line-height:1.45; font-size:16px; margin:12px 0; }
+.phone-review p, .phone-pending { white-space:pre-line; overflow-wrap:anywhere; }
+.phone-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
