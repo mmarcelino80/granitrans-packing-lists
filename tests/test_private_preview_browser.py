@@ -102,6 +102,11 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
                 document["unloadingWarehouse"] = "Paris"
                 document["pages"][0]["lines"] = document["pages"][0]["lines"][:1]
                 document["totals"] = []
+                if self.french_success == "uncertain":
+                    document.update(loadingWarehouse="", unloadingWarehouse="")
+                    document["pages"][0]["lines"][0].update(quantity=None, issues=[
+                        {"field": "quantity", "reason": "illegible", "detail": "Quantidade ilegível."}
+                    ])
             route.fulfill(json={"documents": [document]})
             return
         self.unexpected.append(method_path)
@@ -389,43 +394,88 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         page, _ = self.open_preview()
         page.set_viewport_size({"width": 390, "height": 844})
         self.assert_no_individual_review(page)
-        page.get_by_role("button", name="Thionville", exact=True).click()
-        page.get_by_role("button", name="Paris", exact=True).click()
+        expect(page.locator(".route-section h2")).to_have_text("Ordem de descarga:")
+        page.locator('[data-destination="Thionville"]').click()
+        page.locator('[data-destination="Paris"]').click()
+        expect(page.locator("#route-text")).to_have_text("Thionville → Paris")
+        page.get_by_text("Continuar para as guias", exact=False).click()
         page.locator("#guides").set_input_files(load_fixture(ROOT, "foto-guia-ilegivel.jpg").file_payload())
         page.locator("#analyze-guides").click()
-        result = page.locator(".logistics-document")
-        expect(result.locator("pre")).to_contain_text("com primeira descarga em Thionville")
-        expect(result.locator("pre")).to_contain_text("Bonjour")
+        expect(page.locator(".phone-review textarea")).to_have_value(re.compile("Bonjour"))
         self.assert_no_individual_review(page)
-        expect(result.get_by_role("button", name="Aprovar", exact=True)).to_be_disabled()
-        expect(result.get_by_role("link", name="Preparar email")).to_be_hidden()
+        expect(page.get_by_role("button", name="Aprovar lista")).to_be_disabled()
+        expect(page.locator(".phone-buttons a")).not_to_have_attribute("href", re.compile("mailto:"))
 
     def test_mobile_approval_prepares_fixed_recipient_email(self):
-        from tools.private_preview import persist_downloads
+        from urllib.parse import parse_qs, urlsplit
 
         self.french_success = True
         page, _ = self.open_preview(mode="live", case=CASE)
-        directory = Path(self.enterContext(TemporaryDirectory()))
-        persist_downloads(page, directory)
         page.set_viewport_size({"width": 390, "height": 844})
-        page.get_by_role("button", name="Paris", exact=True).click()
+        page.locator('[data-destination="Paris"]').click()
+        page.get_by_text("Continuar para as guias", exact=False).click()
         page.locator("#guides").set_input_files(self.fixture.file_payload())
         page.locator("#analyze-guides").click()
-        result = page.locator(".logistics-document")
-        expect(result.locator("pre")).to_contain_text("Bonjour")
+        editor = page.locator(".phone-review textarea")
+        expect(editor).to_have_value(re.compile("Bonjour"))
         self.assertNotIn("x-guide-layout", next(entry[2] for entry in self.backend if entry[0] == "extract"))
-        email = result.get_by_role("link", name="Preparar email")
+        email = page.locator(".phone-buttons a")
         expect(email).to_be_hidden()
-        result.get_by_role("button", name="Aprovar", exact=True).click()
-        expect(email).to_have_attribute("href", re.compile(r"^mailto:mralo@granitrans\.pt\?"))
-        expected = result.locator("pre").text_content()
-        saved = self.persisted_download(
-            page, result.get_by_role("button", name="Descarregar TXT"), directory,
-            "PACKING LIST - Descarga em Paris.txt",
-        )
-        self.context.close()
-        self.assertEqual(saved.suffix, ".txt")
-        self.assertEqual(saved.read_text(encoding="utf-8"), expected)
+        expected = editor.input_value() + "\nÉvora & aço + 100%"
+        editor.fill(expected)
+        page.get_by_role("button", name="Aprovar lista").click()
+        expect(email).to_be_visible()
+        url = urlsplit(email.get_attribute("href"))
+        self.assertEqual((url.scheme, url.path), ("mailto", "mralo@granitrans.pt"))
+        fields = parse_qs(url.query)
+        self.assertEqual(set(fields), {"subject", "body"})
+        self.assertEqual(fields["body"][0].splitlines(), expected.splitlines())
+        page.get_by_role("button", name="Voltar", exact=True).click()
+        editor.fill(expected + "!")
+        expect(email).to_be_hidden()
+        self.assertIsNone(email.get_attribute("href"))
+
+    def test_mobile_corrects_unassigned_sheet_and_recovers_long_body_without_resubmitting(self):
+        self.french_success = "uncertain"
+        page, _ = self.open_preview(mode="live", case=CASE)
+        page.set_viewport_size({"width": 375, "height": 812})
+        page.locator('[data-destination="Paris"]').click()
+        page.get_by_text("Continuar para as guias", exact=False).click()
+        page.locator("#guides").set_input_files(self.fixture.file_payload())
+        expect(page.locator("#file-list li")).to_have_count(1)
+        page.locator("#analyze-guides").evaluate("el => el.click()")
+        self.assertEqual(self.backend, [])
+        page.locator("#analyze-guides").click()
+        editor = page.locator(".phone-review textarea")
+        expect(editor).to_be_visible()
+        approve = page.get_by_role("button", name="Aprovar lista")
+        expect(approve).to_be_disabled()
+        panel = page.locator(".phone-adjustments")
+        panel.locator(":scope > summary").click()
+        panel.get_by_label("Armazém de carga").select_option("Braga")
+        panel.get_by_label("Descarga física").select_option("Paris")
+        panel.locator("fieldset summary").click()
+        panel.get_by_label("Quantidade").fill("3")
+        panel.get_by_text("Aplicar correções").click()
+        expect(editor).to_have_value(re.compile("3 Chapas"))
+        expect(approve).to_be_disabled()
+        draft = editor.input_value() + "\n" + "Évora & aço + 100% #1 · l'été\n" * 250
+        editor.fill(draft)
+        page.locator(".phone-confirm input").check()
+        approve.click()
+        email = page.locator(".phone-buttons a")
+        expect(email).to_be_visible()
+        url = urlsplit(email.get_attribute("href"))
+        self.assertEqual((url.scheme, url.path), ("mailto", "mralo@granitrans.pt"))
+        self.assertEqual(set(parse_qs(url.query)), {"subject"})
+        # The clipboard and the native email client are isolated from the test.
+        page.evaluate("""() => {
+            Object.defineProperty(navigator,'clipboard',{value:{writeText:async text => window.copyTest=text}});
+            document.addEventListener('click',e=>e.preventDefault(),true);
+        }""")
+        page.get_by_role("button", name="Copiar texto").click()
+        self.assertEqual(page.evaluate("window.copyTest"), draft)
+        self.assertEqual([x[0] for x in self.backend], ["auth", "session", "extract"])
 
     def test_desktop_auth_only_closes_immediately_after_session_confirmation(self):
         page, _ = self.open_preview(mode="auth")

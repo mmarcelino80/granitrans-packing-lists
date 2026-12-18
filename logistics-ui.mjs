@@ -7,7 +7,7 @@ import { loadSummary, readLoad, normalizeChanges } from './desktop-totals.mjs';
 import { normalizeEditedArticle } from './catalog-match.mjs';
 
 export const small = matchMedia(document.documentElement.classList.contains('desktop-pwa')
-  ? 'not all' : '(max-width: 860px)');
+  ? 'not all' : document.documentElement.classList.contains('handset') ? 'all' : '(max-width: 860px)');
 const make = (tag, value) => Object.assign(document.createElement(tag), { textContent: value });
 
 function download(bytes, name, type) {
@@ -231,7 +231,7 @@ function guideEditor(result, sources, corrections, draft, output, changed, busy,
   return { details, issue, multiple };
 }
 
-export function createLogisticsUI(container, context, onReviewChange = () => {}) {
+export function createLogisticsUI(container, context, onReviewChange = () => {}, phone) {
   const drafts = new Map();
   const files = new Map();
   const corrections = new Map();
@@ -264,6 +264,17 @@ export function createLogisticsUI(container, context, onReviewChange = () => {})
       for (const id of map.keys()) if (!unique.has(id)) map.delete(id);
     }
     const documents = [...unique.values()];
+    if (mobile && phone) {
+      if (!guides.length) {
+        drafts.clear();
+        states.clear();
+        cards.replaceChildren();
+        notices.replaceChildren();
+        status.textContent = '';
+      }
+      phone.review(documents, guides.some(file => !files.has(file)));
+      return;
+    }
     const start = measure && performance.now();
     const prior = measure && phases.catalogMs;
     const { results, blocked } = organizeGuides(documents, { mobile, route, date, desktopDate, catalog,

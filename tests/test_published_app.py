@@ -108,6 +108,10 @@ class PublishedAppTests(unittest.TestCase):
             (await fetch(document.querySelector('link[rel=manifest]').href)).json()""")
         self.assertEqual([icon["src"] for icon in manifest["icons"]],
                          ["./assets/icon-192.png", "./assets/icon-512.png"])
+        expect(page.locator(".app-version")).to_have_text("v0.5.0")
+        expect(page.locator(".route-section h2")).to_have_text("Ordem de descarga:")
+        page.locator('[data-destination="Paris"]').click()
+        page.get_by_text("Continuar para as guias", exact=False).click()
         expect(page.get_by_text("Adicionar fotografias ou ficheiros")).to_be_visible()
         expect(page.locator("#upload-target kbd")).to_be_hidden()
         expect(page.locator(".capture-button")).to_be_visible()
