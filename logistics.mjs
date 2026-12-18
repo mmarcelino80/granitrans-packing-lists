@@ -1,9 +1,10 @@
 import { buildPackingList, materialTotals } from './packing-list.mjs';
+import { readLoad } from './desktop-totals.mjs';
 import { prepareReview, reviewTotals } from './review.mjs';
 import { canonicalLogisticsUnit, translateLogisticsText, translateLogisticsUnit } from './logistics-terms.mjs';
 import { desktopMaterials, desktopTotalsWarnings, normalizeDesktopMaterial } from './desktop-materials.mjs';
-import { desktopDestination } from './desktop-destinations.mjs';
-import { matchCatalogArticle } from './catalog-match.mjs';
+import { desktopDestination, resolvedLocality } from './desktop-destinations.mjs';
+import { matchCatalogArticle, suggestCatalogArticle } from './catalog-match.mjs';
 import {
   combinedLabel, FRENCH_WAREHOUSES, MOBILE_WAREHOUSE_NAMES, warehouse, warehouseInfo, WAREHOUSES,
 } from './worker/warehouses.mjs';
@@ -85,7 +86,8 @@ function desktopDocument(rows, language, date) {
     lines.push('De ' + origin + ' ' + desktopGuideSuffix([...numbers], language), '');
     for (const [id, group] of stops) {
       const destination = group.reduce((name, row) => combinedLabel(name, row.destinationLabel), undefined) ?? id;
-      lines.push(language === 'pt-fr' ? `Para ${destination} / Pour ${destination}:` : `Para ${destination}:`);
+      if (destination === 'Destino por confirmar') lines.push('Destino por confirmar:');
+      else lines.push(language === 'pt-fr' ? `Para ${destination} / Pour ${destination}:` : `Para ${destination}:`);
       for (const material of desktopMaterials(group, language)) {
         const { line } = material;
         materials.push(material);
@@ -113,7 +115,7 @@ export function desktopReviewIssue(text, originCount) {
       return 'Confirme o número da guia junto de cada armazém de carga.';
     }
   }
-  return '';
+  return readLoad(text).issue;
 }
 
 // Only these two physical discharges share a file. Their drafts stay separate.
@@ -135,6 +137,7 @@ export function desktopPDFPlans(results) {
 
 export function desktopPDFExport({ results }, getDraft) {
   const pending = { ready: false, fileName: '', issue: '' };
+  if (results.some((result) => result.incomplete)) return pending;
   const places = results.map(({ unloading }) => unloading);
   const joint = places.length === 2 && places[0] === 'Negrais' && places[1] === 'Logística';
   if (!joint && (places.length !== 1 || !WAREHOUSES.includes(places[0]))) return pending;
@@ -196,9 +199,49 @@ function disputedField(guide, field) {
   return disputed(guide) || guide.pages.some((page) => disputed(page) || page.lines.some(disputed));
 }
 
+// Only modify a projection. The cached document and the wording of its
+// issues are still available if a correction is cleared or files change.
+function desktopHeader(source, override, corrections) {
+  const values = {};
+  for (const field of ['loadingWarehouse', 'unloadingWarehouse']) {
+    const site = warehouseInfo(override[field]);
+    if (site) values[field] = site.label;
+  }
+  if (corrections?.has(source.id)) values.guideNumber = corrections.get(source.id);
+  const number = sheetIndex(override.sheetNumber);
+  const first = number && sheetIndex(number + source.pages.length - 1) ? number : null;
+  const count = sheetIndex(override.sheetCount);
+  const review = ({ issues }) => issues.filter((issue) => {
+    if ((issue.field === 'printedPage' && first) || (issue.field === 'printedPageCount' && count)) return false;
+    if (Object.hasOwn(values, issue.field)) return false;
+    if (issue.field !== 'loadingWarehouse' && issue.field !== 'unloadingWarehouse') return true;
+    // Preserve independent reading problems. A fully identified logistics alias
+    // with an obscured suffix is usable, but retain the notice for inspection.
+    if (normalized(source[issue.field]) === 'logistica e producao'
+        && ['ambiguous', 'illegible'].includes(issue.reason)
+        && /(?:encobert|cortad|tapad)/iu.test(issue.detail)
+        && /log[ií]stica\s+e\s+produ/iu.test(issue.detail)
+        && !/\bou\b|conflit|contradi|diverg|rasur|outra leitura|inconsist/iu.test(issue.detail)) {
+      (values.readingNotes ??= []).push(issue);
+      return false;
+    }
+    return !resolvedLocality(source[issue.field], issue);
+  });
+  return {
+    ...source, issues: review(source),
+    pages: source.pages.map((page, index) => ({
+      ...page, issues: review(page),
+      printedPage: override.sheetNumber === null ? null : first ? first + index : page.printedPage,
+      printedPageCount: override.sheetCount === null ? null : count ?? page.printedPageCount,
+      lines: page.lines.map((line) => ({ ...line, issues: review(line) })),
+    })),
+    ...values,
+  };
+}
+
 // Resolve the exact same physical rows for totals, warning generation and printing.
 // Keep the original reading in memory for tracing a group back to its source.
-function normalizeGuide(guide, unloading, catalog) {
+function normalizeGuide(guide, unloading, catalog, phases, original, override) {
   const uncertainCode = ({ issues }) => issues.some(({ field }) => field === 'articleCode');
   const available = uncertainCode(guide) ? null : catalog;
   function totals(items) {
@@ -210,45 +253,222 @@ function normalizeGuide(guide, unloading, catalog) {
   }
   return {
     ...guide, unloadingWarehouse: unloading.id, totals: totals(guide.totals),
-    pages: guide.pages.map((page) => ({
+    pages: guide.pages.map((page, pageIndex) => ({
       ...page, totals: totals(page.totals),
       lines: page.lines.map((source, index) => {
-        const routed = desktopDestination(source, unloading);
-        const matched = matchCatalogArticle(routed, available && !uncertainCode(page) ? available : null);
+        const key = page.page + ':' + (index + 1);
+        const routed = desktopDestination(source, unloading, override.destinations?.[key]);
+        const start = phases && performance.now();
+        const entries = uncertainCode(page) ? null : available;
+        const matched = routed.articleCode
+          ? matchCatalogArticle(routed, entries)
+          : suggestCatalogArticle(routed, entries, override.articleCodes?.[key]);
+        if (phases) phases.catalogMs += performance.now() - start;
         const row = normalizeDesktopMaterial(matched);
-        return { ...row, original: source, lineNumber: index + 1, unloadingWarehouse: unloading.id };
+        return { ...row, original: original.pages[pageIndex].lines[index], lineNumber: index + 1,
+          fileName: original.name, printedPage: sheetIndex(original.pages[pageIndex].printedPage),
+          manual: Boolean(original.manual), unloadingWarehouse: unloading.id };
       }),
     })),
   };
 }
 
-export function organizeGuides(documents, { mobile = false, route = [], date = '', desktopDate = '', catalog } = {}) {
+function sheetIndex(value) {
+  return Number.isInteger(value) && value > 0 && value <= 9999 ? value : null;
+}
+
+// Group by exact official number within one origin and physical unloading.
+// Fingerprints deduplicate files, never numbers or similar-looking materials.
+// A page has a physical file index (for corrections) and, when available, a
+// printed index (for ordering separate photos or a mixture of PDFs and photos).
+function reconcileSheets(group) {
+  const families = new Map();
+  const slots = [];
+  let offset = 0;
+  for (const { guide, sheet } of group.documents) {
+    const key = sheet.guideNumber && sheet.loadingWarehouse
+      ? JSON.stringify([sheet.loadingWarehouse, sheet.guideNumber]) : Symbol();
+    if (!families.has(key)) families.set(key, { pages: [], totals: new Map() });
+    const family = families.get(key);
+    for (const total of guide.totals) {
+      // A file containing one photographed sheet may repeat the printed
+      // page subtotal at the root. Validate that subtotal on its own page.
+      if (guide.pages.length === 1 && total.scope === 'document'
+          && guide.pages[0].totals.some(t => t.scope === 'page' && t.unit === total.unit
+            && t.quantity === total.quantity && t.destination === total.destination)) continue;
+      family.totals.set(JSON.stringify([total.scope, total.destination, total.quantity, total.unit]), total);
+    }
+    for (const page of guide.pages) {
+      const rows = group.rows.slice(offset, offset + page.lines.length);
+      offset += page.lines.length;
+      const slot = { sheet, page, rows, position: slots.length, number: sheetIndex(page.printedPage) };
+      slots.push(slot);
+      family.pages.push(slot);
+    }
+  }
+
+  for (const { pages, totals } of families.values()) {
+    function warnSheets(message, block = false) {
+      const first = pages[0].sheet;
+      group.warnings.push((first.guideNumber ? 'Guia ' + first.guideNumber : first.name) + ': ' + message);
+      if (block) group.incomplete = true;
+      for (const { sheet } of pages) sheet.needsReview = true;
+    }
+    const counts = new Set(pages.map(({ page }) => sheetIndex(page.printedPageCount)).filter(Boolean));
+    const declared = counts.values().next().value;
+    const numbers = pages.map(({ number }) => number).filter(Boolean);
+    const largest = Math.max(0, ...numbers);
+    if (counts.size > 1 || declared && (declared < largest || declared < pages.length)) {
+      warnSheets('O número de folhas não coincide. Confira a sequência.', true);
+    } else if (new Set(numbers).size !== numbers.length) {
+      warnSheets('Há folhas com o mesmo número de página. Confira as fotografias antes de aprovar.', true);
+    } else if (Math.max(largest, declared ?? 0) > pages.length) {
+      const count = declared ? ' de ' + declared : ' de pelo menos ' + largest;
+      let gap = '';
+      if (numbers.length === pages.length) {
+        const present = new Set(numbers);
+        let first = 1;
+        while (present.has(first)) first++;
+        gap = ' Falta a folha ' + first + '.';
+      }
+      warnSheets('Folhas em falta. ' + pages.length + count + ' recebidas.' + gap, true);
+    } else if (pages.length > 1 && numbers.length && numbers.length !== pages.length) {
+      warnSheets('A sequência de algumas folhas está por confirmar.');
+    }
+    if (numbers.length === pages.length) {
+      // Only replace the positions of these sheets. Other guides keep their
+      // original place even when one of the analyses finishes much earlier.
+      const ordered = [...pages].sort((a, b) => a.number - b.number);
+      pages.forEach(({ position }, index) => { slots[position] = ordered[index]; });
+    }
+
+    // Page totals were reconciled per attachment. A document total can be
+    // repeated on every sheet, but is compared against all rows only once.
+    if (pages.length && totals.size) {
+      const combined = pages.map(({ page }) => ({ ...page, totals: [] }));
+      for (const warning of desktopTotalsWarnings({ pages: combined, totals: [...totals.values()] })) warnSheets(warning);
+    }
+  }
+  group.rows = slots.flatMap(({ rows }) => rows);
+  group.sheets = [...new Set([...slots, ...group.documents].map(({ sheet }) => sheet))];
+}
+
+// Use only complete, unambiguous identifiers. Never borrow movement fields.
+function desktopHeaders(documents, overrides, corrections) {
+  const headers = new Map(), families = new Map(), ids = new Set();
+  for (const original of documents) {
+    if (original.id && ids.has(original.id)) continue;
+    ids.add(original.id);
+    const guide = desktopHeader(original, overrides?.get(original.id) ?? {}, corrections);
+    headers.set(original, guide);
+    const no = guide.guideNumber;
+    if (original.qrNote && !corrections?.has(original.id)) guide.qrNote = original.qrNote;
+    else delete guide.qrNote;
+    if (!validGuideNumber(no) || disputedField(guide, 'guideNumber') ||
+        /…|\.{2,}|[*#]|[/.-]\s*$|(?:incomplet|parcial|ilegível)/iu.test(no)) {
+      guide.guideNumber = null;
+      continue;
+    }
+    if (!families.has(no)) families.set(no, []);
+    families.get(no).push(guide);
+  }
+  for (const family of families.values()) {
+    if (family.length < 2) continue;
+    const proposals = [];
+    const conflicts = [];
+    for (const [field, label] of [['loadingWarehouse','carga'], ['unloadingWarehouse','descarga'], ['loadingDate','data de carga']]) {
+      const known = new Map();
+      const missing = [];
+      let unsafe = false;
+      for (const guide of family) {
+        const value = guide[field];
+        const canonical = field === 'loadingDate' ? validDate(value) && value : warehouse(value);
+        const issues = [guide, ...guide.pages, ...guide.pages.flatMap(p => p.lines)]
+          .flatMap(item => item.issues.filter(i => i.field === field));
+        if (issues.some(i => i.reason === 'conflicting' || /contradi|diverg|conflit/iu.test(i.detail))) {
+          unsafe = true;
+        } else if (field !== 'loadingDate' && normalized(value) === 'logistica e produc'
+            && issues.every(i => ['illegible','ambiguous','missing'].includes(i.reason)
+              && !/\bou\b|rasur|outra leitura|inconsist/iu.test(i.detail))) {
+          // A fragment never supplies evidence for another sheet.
+          missing.push(guide);
+        } else if (canonical && !issues.length) {
+          if (!known.has(canonical)) known.set(canonical, guide);
+        } else if (!clean(value) && issues.every(i => ['missing','illegible'].includes(i.reason) ||
+          (i.reason === 'ambiguous' && /encobert|tapad|cortad|ileg[ií]vel/iu.test(i.detail) && !/\bou\b|rasur|outra leitura|inconsist/iu.test(i.detail)))) {
+          missing.push(guide);
+        } else unsafe = true;
+      }
+      if (missing.some(g => clean(g[field])) && !known.has('Logística')) unsafe = true;
+      if (known.size > 1 || unsafe) conflicts.push([field, label]);
+      if (known.size === 1 && !unsafe) {
+        const donor = known.values().next().value;
+        for (const guide of missing) proposals.push({guide, field, donor});
+      }
+    }
+    if (conflicts.length) {
+      for (const guide of family) guide.headerConflicts = conflicts;
+      continue;
+    }
+    for (const {guide, field, donor} of proposals) {
+      (guide.inherited ??= {})[field] = { id: donor.id, name: donor.name, value: donor[field] };
+      guide[field] = donor[field];
+      for (const item of [guide, ...guide.pages, ...guide.pages.flatMap(p => p.lines)]) {
+        for (const issue of item.issues) {
+          if (issue.field === field && issue.reason !== 'missing') (guide.readingNotes ??= []).push(issue);
+        }
+        item.issues = item.issues.filter(i => i.field !== field);
+      }
+    }
+  }
+  return headers;
+}
+
+export function organizeGuides(documents, {
+  mobile = false, route = [], date = '', desktopDate = '', catalog, phases, overrides, corrections,
+} = {}) {
   const groups = new Map();
   const blocked = [];
   const sourceIds = new Set();
+  if (!mobile) documents = [...documents];
+  const headers = !mobile && desktopHeaders(documents, overrides, corrections);
   for (const original of documents) {
     // IDs are content fingerprints. A repeated article within a document is
     // always counted. A repeated upload of the same bytes is counted once.
     if (!mobile && original.id && sourceIds.has(original.id)) continue;
     sourceIds.add(original.id);
-    let guide = original;
-    const disputed = (field) => guide.issues.some((issue) => issue.field === field)
-      || guide.pages[0]?.issues.some((issue) => issue.field === field);
-    const unloading = warehouseInfo(guide.unloadingWarehouse);
-    const unload = mobile ? mobileWarehouse(guide.unloadingWarehouse)
-      : disputed('unloadingWarehouse') ? undefined : unloading?.id;
+    const override = mobile ? null : overrides?.get(original.id) ?? {};
+    let guide = mobile ? original : headers.get(original);
+    const disputed = (field) => mobile
+      ? guide.issues.some((issue) => issue.field === field) || guide.pages[0]?.issues.some((issue) => issue.field === field)
+      : disputedField(guide, field);
+    const unloading = mobile || disputed('unloadingWarehouse') ? undefined : warehouseInfo(guide.unloadingWarehouse);
+    const unload = mobile ? mobileWarehouse(guide.unloadingWarehouse) : unloading?.id;
     const tag = (message) => `${guide.name}: ${message}`;
     if (!unload || (mobile && (!french.has(unload) || !route.includes(unload)))) {
       blocked.push(tag(!unload ? 'Local de descarga por confirmar.' : 'A descarga não faz parte da rota francesa selecionada.'));
-      continue;
+      if (mobile) continue;
     }
-    if (!groups.has(unload)) groups.set(unload, { unloading: unload, rows: [], dates: new Set(), warnings: [], guideIds: [] });
-    const group = groups.get(unload);
+    // A pending file never borrows a neighbouring warehouse or disappears.
+    const key = unload ?? 'pending:' + (guide.id || groups.size);
+    if (!groups.has(key)) groups.set(key, {
+      unloading: key, rows: [], dates: new Set(), warnings: [], guideIds: [], documents: [], incomplete: !unload,
+    });
+    const group = groups.get(key);
     if (!mobile) {
-      group.unloadingLabel = combinedLabel(group.unloadingLabel, unloading.label);
-      guide = normalizeGuide(original, unloading, catalog);
+      group.unloadingLabel = combinedLabel(group.unloadingLabel, unloading?.label);
+      guide = normalizeGuide(guide, unloading ?? {}, catalog, phases, original, override);
     }
     const { warnings } = group;
+    const previousWarnings = warnings.length;
+    if (!mobile && guide.qrNote) warnings.push(tag(guide.qrNote +
+      ' QR: ' + guide.qrNumbers.join(', ') + ' · leitura: ' + (guide.printedReading || '—')));
+    if (!mobile && guide.headerConflicts) {
+      for (const [field, label] of guide.headerConflicts) {
+        warnings.push(tag('Informação divergente ou incerta na mesma guia (' + label + '). Confira as folhas.'));
+        if (field !== 'loadingDate') group.incomplete = true;
+      }
+    }
     group.guideIds.push(guide.id);
     let guideNumber = null;
     if (mobile) {
@@ -276,7 +496,7 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
         if (total.status !== 'match') warnings.push(tag('Um total impresso diverge das quantidades lidas.'));
       }
     } else {
-      warnings.push(...desktopTotalsWarnings(guide).map(tag));
+      warnings.push(...desktopTotalsWarnings({ ...guide, totals: [] }).map(tag));
     }
     let count = 0;
     for (const page of guide.pages) {
@@ -291,7 +511,8 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
           ? uncertain ? undefined : row.destination ? mobileWarehouse(row.destination) : unload
           : row.destination;
         const resolved = destination && (!mobile || destination !== 'Logística');
-        if (!resolved && (mobile || !row.issues.some(({ field, detail }) => field === 'destination' && detail))) {
+        if (!mobile && !resolved) group.incomplete = true;
+        if (!resolved && (mobile || unload && !row.issues.some(({ field, detail }) => field === 'destination' && detail))) {
           warnings.push(tag(location + 'Destino final por confirmar.'));
         }
         if (!quantity(row.quantity) || !clean(row.unit) || !clean(row.description)) {
@@ -315,18 +536,34 @@ export function organizeGuides(documents, { mobile = false, route = [], date = '
       }
     }
     if (!count) warnings.push(tag('Nenhum material identificado.'));
+    if (!mobile) {
+      const pendingManual = guide.manual && guide.manualConfirmed !== true;
+      if (pendingManual) warnings.push(tag('Transcrição manual por confirmar.'));
+      if (!loadingWarehouse || !count || pendingManual) group.incomplete = true;
+      group.documents.push({ guide, sheet: {
+        id: guide.id, name: guide.name, guideNumber, loadingWarehouse, unloadingWarehouse: unload,
+        readingNotes: guide.readingNotes, inherited: guide.inherited, conflicts: guide.headerConflicts?.map(([field]) => field),
+        loadingDate: guide.loadingDate, pageCount: guide.pages.length, sheetNumber: sheetIndex(guide.pages[0]?.printedPage),
+        sheetCount: guide.pages.map((page) => sheetIndex(page.printedPageCount)).find(Boolean) ?? null,
+        needsReview: !unload || warnings.length > previousWarnings, manual: Boolean(guide.manual),
+      } });
+    }
   }
 
-  const results = [...groups.values()].map(({ unloading, unloadingLabel, rows, dates, warnings, guideIds }) => {
+  const results = [...groups.values()].map((group) => {
+    if (!mobile) reconcileSheets(group);
+    const { unloading, unloadingLabel, rows, dates, warnings, guideIds } = group;
     const language = documentLanguage(unloading);
-    const title = documentTitle(unloadingLabel ?? unloading);
+    const title = !mobile && !unloadingLabel ? 'Descarga por confirmar · ' + group.sheets[0].name
+      : documentTitle(unloadingLabel ?? unloading);
     const missingDate = dates.delete('');
     if (dates.size > 1) warnings.push(`${unloading}: datas de carregamento divergentes.`);
     const fallback = mobile ? date : validDate(desktopDate) ? desktopDate : '';
     const loadingDate = !missingDate && dates.size === 1 ? [...dates][0] : fallback;
     const result = { unloading, title, rows, loadingDate, guideIds: guideIds.sort() };
     if (!mobile) {
-      return { ...result, unloadingLabel, ...desktopDocument(rows, language, loadingDate), warnings: [...new Set(warnings)] };
+      return { ...result, unloadingLabel, sheets: group.sheets, incomplete: group.incomplete,
+        ...desktopDocument(rows, language, loadingDate), warnings: [...new Set(warnings)] };
     }
 
     // Keep the French mobile TXT workflow and its original totals independent.

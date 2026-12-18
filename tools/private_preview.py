@@ -33,11 +33,19 @@ SCRIPT = "text/javascript; charset=utf-8"
 APP_FILES = {
     "index.html": "text/html; charset=utf-8",
     "styles.css": "text/css; charset=utf-8",
+    "guide-preview.css": "text/css; charset=utf-8",
+    "guide-preview.mjs": SCRIPT,
+    "assets/pdfjs/pdf.mjs": SCRIPT,
+    "assets/pdfjs/pdf.worker.mjs": SCRIPT,
+    "assets/pdfjs/pdf.renderer.mjs": SCRIPT,
     "manifest.webmanifest": "application/manifest+json",
     "manifest-mobile.webmanifest": "application/manifest+json",
     "pwa-manifest.js": SCRIPT,
     "desktop-materials.mjs": SCRIPT,
+    "desktop-totals.mjs": SCRIPT,
+    "trial-metrics.mjs": SCRIPT,
     "desktop-destinations.mjs": SCRIPT,
+    "desktop-files.mjs": SCRIPT,
     "article-catalog.mjs": SCRIPT,
     "catalog-ui.mjs": SCRIPT,
     "catalog-match.mjs": SCRIPT,
@@ -62,7 +70,8 @@ APP_FILES = {
 APP_SECURITY = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
+        "worker-src 'self'; font-src 'self' blob: data:; "
         "connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
     ),
     "Referrer-Policy": "no-referrer",

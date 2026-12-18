@@ -176,17 +176,17 @@ test('quota is enforced before a Responses API request; successful calls include
     assert.equal(url, 'https://api.openai.com/v1/responses');
     assert.equal(JSON.parse(request.body).store, false);
     const { instructions, text } = JSON.parse(request.body);
-    assert.match(instructions, /Ignore the "Esp" column/u);
-    assert.equal(instructions.includes('CLIENTE FINAL'), calls === 3);
+    assert.match(instructions, calls === 3 ? /never Esp/u : /Ignore the "Esp" column/u);
+    assert.equal(instructions.includes('printedPageCount'), calls === 3);
     assert.equal(instructions.includes('guideNumber'), calls === 3);
     const row = text.format.schema.properties.pages.items.properties.lines.items;
-    assert.equal(row.required.includes('articleCode'), calls === 3);
+    assert.equal(row.required.includes('a'), calls === 3);
     return Response.json({
       status: 'completed',
       output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: JSON.stringify({
         ...(calls === 3 ? { guideNumber: 'GT/00042' } : {}),
         loadingWarehouse: null, unloadingWarehouse: null, loadingDate: null,
-        pages: [{ page: 1, lines: [], totals: [], issues: [] }], totals: [], issues: [],
+        pages: [{ page: 1, ...(calls === 3 ? {printedPage:null,printedPageCount:null} : {}), lines: [], totals: [], issues: [] }], totals: [], issues: [],
       }) }] }],
     });
   }, { accessFetcher });
@@ -234,4 +234,29 @@ test('quota is enforced before a Responses API request; successful calls include
   assert.equal(desktopAccepted.status, 200);
   assert.equal((await desktopAccepted.json()).documents[0].guideNumber, 'GT/00042');
   assert.equal(calls, 3);
+});
+
+test('production PC requires Access, exact origin and a private room binding', async () => {
+  const handler = createHandler(() => assert.fail('No extraction'),{accessFetcher});
+  let rooms = 0;
+  const config = {...env,CAMERA_ROOM:{
+    idFromName: name=>name,
+    get(name) {
+      assert.equal(name,'rendezvous-v1');
+      return {fetch(url,init){
+        assert.equal(url,'https://room.invalid/pc');
+        assert.deepEqual(init.headers,{Upgrade:'websocket'});
+        rooms++;
+        return new Response('offline');
+      }};
+    },
+  }};
+  const get=(path,headers={})=>handler(new Request(worker+path,{headers}),config);
+  assert.notEqual((await get('/pc')).status,200);
+  const auth={'Cf-Access-Jwt-Assertion':await makeAccess()};
+  assert.equal((await get('/pc',auth)).status,200);
+  const socket={...auth,Origin:worker,Upgrade:'websocket'};
+  assert.equal((await get('/pc/socket',{...socket,Origin:app})).status,403);
+  assert.equal((await get('/pc/socket',socket)).status,200);
+  assert.equal(rooms,1);
 });

@@ -12,6 +12,13 @@ const lines = (rows, language) => desktopMaterials(rows, language).map((row) => 
 const total = (quantity, unit = 'Chapas', scope = 'document') => ({ scope, unit, quantity });
 const guide = (rows, totals) => ({ unloadingWarehouse: 'Negrais', pages: [{ lines: rows }], totals });
 
+test('only the unprotected generic Portuguese marble prefix is accented', () => {
+  const raw = { ...slab, commercialName:null, description:'MARMORE MODELO TESTE 002' };
+  assert.match(lines([raw], 'pt')[0], /MÁRMORE MODELO TESTE 002/);
+  assert.match(lines([{...raw, commercialName:'MARMORE MODELO'}], 'pt')[0], /MARMORE MODELO/);
+  assert.equal(raw.description, 'MARMORE MODELO TESTE 002');
+});
+
 test('five lots collapse without discarding model numbers, sizes, accents or final customer', () => {
   const rows = ['ch', 'CH.', 'Chapa', 'CHAPAS', 'chs'].map((unit, index) => ({
     ...slab, unit, quantity: '1,00', client: 'FICTÍCIO',
@@ -46,7 +53,7 @@ test('collapses equivalent designations while preserving the thickness printed i
   assert.deepEqual(lines([slab, other]), ['2 ch ' + slab.description + ' (STOCK)']);
   assert.deepEqual(lines([
     { ...slab, description: 'Encosto' }, { ...slab, description: 'CHAPA DE ENCOSTO' },
-  ]), ['2 ch de encosto']);
+  ]), ['2 ch ENCOSTO']);
   const equipment = { unit: 'cavaletes', quantity: '8', description: '8 cavaletes de ferro' };
   assert.deepEqual(lines([equipment], 'es'), ['8 caballetes de hierro']);
 });
@@ -68,7 +75,7 @@ test('reconciles one plus five plus two backing slabs separately from printed ar
     { ...slab, quantity: '5', notes: 'CLIENTE FINAL FICTÍCIO' },
     { ...slab, quantity: '2', unit: 'un', description: '2 CHAPAS DE ENCOSTO', notes: 'ENCOSTO' },
   ];
-  assert.equal(lines(rows).at(-1), '2 ch de encosto');
+  assert.equal(lines(rows).at(-1), '2 ch ENCOSTO');
   assert.deepEqual(desktopTotalsWarnings(guide(rows, [total('8', 'ch.'), total('8', 'UN'), total('28,1', 'M2')])), []);
   const warnings = desktopTotalsWarnings(guide(rows, [total('6', 'CHAPAS')]));
   assert.equal(warnings.length, 1);
@@ -77,7 +84,7 @@ test('reconciles one plus five plus two backing slabs separately from printed ar
 
 test('checks both columns when a row gives an explicit physical count and a measured area', () => {
   const rows = [{ ...slab, unit: 'm²', quantity: '8,75', description: '2 CHAPAS DE ENCOSTO' }];
-  assert.deepEqual(lines(rows), ['2 ch de encosto']);
+  assert.deepEqual(lines(rows), ['2 ch ENCOSTO']);
   assert.deepEqual(desktopTotalsWarnings(guide(rows, [total('2', 'ch'), total('8.75', 'm2')])), []);
   assert.equal(desktopTotalsWarnings(guide(rows, [total('8', 'ch'), total('8', 'm2')])).length, 2);
 });
@@ -94,7 +101,7 @@ test('reconciles all measured surfaces separately before eliminating repeated ar
 
 test('never substitutes area or a Quant annotation for the physical count', () => {
   const row = { ...slab, unit: 'm²', quantity: '4,32', description: 'Chapas de encosto', notes: 'Quant: 5' };
-  assert.match(lines([row])[0], /^\? ch de encosto/u);
+  assert.match(lines([row])[0], /^\? ch ENCOSTO/u);
   assert.equal(desktopTotalsWarnings(guide([row], [total('5')])).length, 1);
   assert.match(lines([{ ...slab, description: '2 ch ' + slab.description }])[0], /^\? ch/u);
 });
@@ -166,7 +173,7 @@ test('infers physical units before validation and only clears the resolved issue
 
 test('equipment and backing slabs use explicit counts and do not receive automatic STOCK', () => {
   for (const [description, expected] of [
-    ['Chapa de encosto', '1 ch de encosto'], ['2 CHAPAS DE ENCOSTO', '2 ch de encosto'],
+    ['Chapa de encosto', '1 ch ENCOSTO'], ['2 CHAPAS DE ENCOSTO', '2 ch ENCOSTO'],
     ['Palete de madeira', '1 palete de madeira'], ['2 PALETES DE MADEIRA', '2 paletes de madeira'],
     ['Cavalete de ferro', '1 cavalete de ferro'], ['2 Cavaletes', '2 cavaletes'],
     ['Par de cavaletes', '1 par de cavaletes'], ['4 PARES DE CAVALETES', '4 pares de cavaletes'],
@@ -276,4 +283,51 @@ test('conflicting supplementary measurements do not affect physical quantity or 
   assert.equal(row.quantity, '1');
   assert.ok(row.issues.some((issue) => issue.field === 'area'));
   assert.equal(lines([row, row]).length, 2);
+});
+
+test('supplementary areas may be printed at lower precision, actual area shipments stay exact', () => {
+  const sheets = [{ ...slab, notes: 'Quant: 1,124' }, { ...slab, notes: 'Quant: 2,111' }];
+  const printed = (q) => [total(q, 'm²')];
+  assert.deepEqual(desktopTotalsWarnings(guide(sheets, printed('3,24'))), []);
+  assert.equal(desktopTotalsWarnings(guide(sheets, printed('3,23'))).length, 1);
+  assert.equal(desktopTotalsWarnings(guide(sheets, printed('3,240'))).length, 1);
+  const sold = [{ ...slab, unit: 'm²', quantity: '3,235' }];
+  assert.equal(desktopTotalsWarnings(guide(sold, printed('3,24'))).length, 1);
+  assert.deepEqual(desktopTotalsWarnings(guide(sold, printed('3,235'))), []);
+});
+
+test('backing with named material preserves designation and explicit count', () => {
+  const rows = [{ ...slab, description: '3 chapas de DEMO de encosto 009', quantity: '1' }];
+  assert.deepEqual(lines(rows), ['3 ch DEMO DE ENCOSTO 009']);
+  assert.deepEqual(desktopTotalsWarnings(guide(rows, [total('3')])), []);
+  assert.match(lines(rows, 'es')[0], /3 ch DEMO DE COPETE 009/u);
+});
+
+test('trim only proven slab redundancy, retaining legitimate names and explicit backing status', () => {
+  const ch = description => ({ quantity:'2', unit:'ch', description, issues:[] });
+  assert.deepEqual(lines(['Chapa de DEMO de encosto 009', 'CHS DEMO DE ENCOSTO 009',
+    'de DEMO de encosto 009'].map(ch)), ['6 ch DEMO DE ENCOSTO 009']);
+  assert.deepEqual(lines([ch('Chapa de DEMO de encosto 009 (STOCK)')]), ['2 ch DEMO DE ENCOSTO 009 (STOCK)']);
+  assert.deepEqual(lines([ch('ch Chapas de GRANITO DEMO 002'), ch('GRANITO DEMO 002')]),
+    ['4 ch GRANITO DEMO 002 (STOCK)']);
+  assert.deepEqual(lines([ch('Chapa De Luz 002'), ch('Luz 002')]),
+    ['2 ch De Luz 002 (STOCK)', '2 ch Luz 002 (STOCK)']);
+  assert.deepEqual(lines([ch('Chapa de encosto')], 'pt-fr'), ['2 ch CRÉDENCE']);
+  assert.deepEqual(lines([ch('Chapa de encosto')], 'es'), ['2 ch COPETE']);
+});
+
+test('missing catalogue cannot erase distinct article codes, labels, orders or physical movements', () => {
+  const row = { quantity:'1', unit:'ch', description:'GRANITO MODELO polida 002', issues:[] };
+  const variations = [
+    { articleCode: '0001' }, { articleCode:'001' }, { articleCode: 'aB' }, { articleCode: 'AB' },
+    { notes: 'Encomenda 001' }, { notes:'ENCOMENDA 1' }, { notes:'ENCOMENDA 002' },
+    { client:'CONT-A' }, { client:'CONT-B' }, { notes:'PARA REPARAR' }, { notes: 'PARA RESINAR' },
+    { notes:'RISCADA' }, { notes:'PARTIDA' }, { notes:'2 FACES' },
+  ];
+  const output = desktopMaterials([row, ...variations.map(extra => ({ ...row, ...extra })), row]);
+  assert.equal(output.length, variations.length + 1);
+  assert.equal(output[0].quantity, '2');
+  assert.equal(output[0].sources.length, 2);
+  assert.equal(output[5].line, '1 ch GRANITO MODELO polida 002 (ENCOMENDA; 001)');
+  assert.equal(output[6].line, '1 ch GRANITO MODELO polida 002 (ENCOMENDA; 1)');
 });

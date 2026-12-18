@@ -8,3 +8,5 @@ export const extractionWorkerUrl = isPublishedApp
 
 // The simplified workflow is used when a Worker is configured.
 export const logisticsEnabled = true;
+
+export const localGuideQR = isPublishedApp;

@@ -292,7 +292,11 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         editor = first.locator("textarea")
         expect(editor).to_have_attribute("spellcheck", "false")
         initial_height = editor.bounding_box()["height"]
-        approved_line = "Conferência — ação | ¡Atención! Envío | Œuvre\u202f: déjà."
+        editor.fill(editor.input_value() + "\n85 ? conferir")
+        expect(approve).to_be_disabled()
+        expect(first.locator(".load-summary")).to_contain_text("Totais por confirmar")
+        editor.fill(editor.input_value().split("\n85 ? conferir")[0])
+        approved_line = "1 ch Conferência — ação | ¡Atención! Envío | Œuvre\u202f: déjà."
         editor.fill(editor.input_value() + "\n".join(["", *[approved_line] * 85]))
         self.assertGreater(editor.bounding_box()["height"], initial_height)
         expect(download).to_be_disabled()
@@ -497,7 +501,10 @@ class PrivatePreviewBrowserTests(unittest.TestCase):
         page.reload()
         page.locator("#guides").set_input_files(good)
         page.locator("#analyze-guides").click()
-        expect(page.locator("#analysis-status")).to_contain_text("Não foi possível")
+        expect(page.locator("#analysis-status")).to_contain_text("1 falha")
+        expect(page.locator("#file-list .file-failure")).to_contain_text(
+            re.compile(r"Não foi possível|Leitura não confirmada"))
+        expect(page.locator("#file-list .retry-entry")).to_have_count(0)
         expect(page.locator(".logistics-document")).to_have_count(0)
         self.assertEqual(len([record for record in self.backend if record[0] == "extract"]), 1)
         self.assert_metric("live", CASE)

@@ -190,5 +190,201 @@ test('only an unambiguous routing can replace an absent field or a factory trans
     totals: [{ scope: 'destination', destination: 'Negrais', quantity: '1', unit: 'ch' }],
   });
   assert.match(organizeGuides([disputed]).results[0].warnings.join(' '), /Total impresso por confirmar/);
-  assert.match(result(stone({ description: 'Chapa de encosto PEDRA ROSA 002' })).text, /1 ch de encosto PEDRA ROSA 002/);
+  assert.match(result(stone({ description: 'Chapa de encosto PEDRA ROSA 002' })).text, /1 ch ENCOSTO PEDRA ROSA 002/);
+});
+
+test('the approved locality resolves loading, discharge, destination, routing labels and totals locally', () => {
+  const unknown = (field) => ({ field, reason: 'ambiguous', detail: 'Mealhada não consta da lista oficial de armazéns.' });
+  const doc = guide([
+    stone({ destination: 'Mealhada', issues: [unknown('destination')] }),
+    stone({ notes: 'Destino final: MEALHADA' }),
+    stone(),
+  ], {
+    loadingWarehouse: 'mealhada', unloadingWarehouse: ' MEALHADA ', issues: [unknown('loadingWarehouse')],
+    totals: [{ scope: 'destination', destination: 'MEALHADA', unit: 'ch', quantity: '3' }],
+  });
+  doc.pages[0].issues = [{ ...unknown('unloadingWarehouse'),
+    detail: 'A localidade MEALHADA não corresponde a um armazém permitido.' }];
+  const original = structuredClone(doc);
+  const { results: [r], blocked } = organizeGuides([doc]);
+  assert.deepEqual(blocked, []);
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.incomplete, false);
+  assert.equal(r.title, 'PACKING LIST - Descarga em Coimbra');
+  assert.match(r.text, /De COIMBRA .*[\s\S]+Para Coimbra:\n3 ch Pedra Azul/u);
+  assert.ok(r.rows.every((row) => row.destination === 'Coimbra' && row.loadingWarehouse === 'Coimbra'));
+  assert.equal(r.rows[0].original.destination, 'Mealhada');
+  assert.deepEqual(doc, original);
+  assert.equal(warehouse('Rua de Mealhada'), undefined);
+  assert.equal(warehouse('Mealhada Norte'), undefined);
+  assert.equal(organizeGuides([doc], { mobile: true, route: ['Paris'] }).results.length, 0);
+});
+
+test('unreadable fields and real conflicts remain visible until explicitly resolved', () => {
+  for (const [reason, detail] of [
+    ['illegible', 'Mealhada pouco legível.'], ['conflicting', 'Mealhada não consta da lista.'],
+    ['ambiguous', 'Mealhada não consta da lista, mas também está indicada Braga.'],
+    ['ambiguous', 'Mealhada ou outra localidade?'],
+  ]) {
+    const doc = guide([stone({ destination: 'Braga', notes: 'Destino: Mealhada; PARA REPARAR' })], {
+      unloadingWarehouse: 'Mealhada', issues: [{ field: 'unloadingWarehouse', reason, detail }],
+    });
+    const first = organizeGuides([doc]).results[0];
+    assert.equal(first.incomplete, true);
+    assert.ok(first.warnings.some((message) => message.includes(detail)));
+    assert.match(first.text, /PARA REPARAR/);
+    const overrides = new Map([[doc.id, { unloadingWarehouse: 'Coimbra' }]]);
+    const unresolved = organizeGuides([doc], { overrides }).results[0];
+    assert.equal(unresolved.incomplete, true);
+    assert.match(unresolved.text, /Destino por confirmar/);
+    overrides.get(doc.id).destinations = { '1:1': 'Braga' };
+    const accepted = organizeGuides([doc], { overrides }).results[0];
+    assert.equal(accepted.incomplete, false);
+    assert.deepEqual(accepted.warnings, []);
+    assert.match(accepted.text, /Para Braga:\n1 ch .*PARA REPARAR/);
+  }
+});
+
+test('incomplete warehouse fields keep all rows visible, then regroup from the same raw results', () => {
+  const doc = guide([
+    stone({ description: 'Folha de teste', unit: null, articleCode: null }),
+    stone({ destination: '??', client: 'DEMO', notes: 'ENCOMENDA; ESCOVAR' }),
+  ], {
+    loadingWarehouse: null, unloadingWarehouse: 'Exterior', loadingDate: null, guideNumber: null,
+    issues: [{ field: 'loadingWarehouse', detail: 'Origem ambígua.' }, { field: 'reference', detail: 'Rever referência.' }],
+  });
+  const other = guide([stone()], { id: 'outra', unloadingWarehouse: 'Braga' });
+  const snapshot = structuredClone(doc);
+  const first = organizeGuides([doc, other]);
+  assert.equal(first.results.length, 2);
+  const [pending] = first.results;
+  assert.equal(pending.rows.length, 2);
+  assert.equal(pending.sheets[0].needsReview, true);
+  assert.match(pending.text, /\[Unidade por confirmar\] Folha de teste/);
+  assert.match(pending.text, /Pedra Azul .*cliente DEMO; ENCOMENDA; ESCOVAR/);
+  const approved = ({ text }) => ({ text, approved: true });
+  assert.equal(desktopPDFExport({ results: [pending] }, approved).ready, false);
+  const overrides = new Map([[doc.id, {
+    loadingWarehouse: 'Coimbra', unloadingWarehouse: 'Braga', destinations: { '1:2': 'Valence / Lyon' },
+  }]]);
+  const corrections = new Map([[doc.id, 'EX-0001']]);
+  const next = organizeGuides([doc, other], { overrides, corrections, desktopDate: '2027-01-03' });
+  assert.deepEqual(next.blocked, []);
+  assert.equal(next.results.length, 1);
+  assert.equal(next.results[0].rows.length, 3);
+  assert.match(next.results[0].text, /De COIMBRA \(Guia EX-0001\)[\s\S]*Para Braga:[\s\S]*Para Valence \/ Lyon:/);
+  assert.ok(next.results[0].warnings.some((message) => message.includes('Rever referência.')));
+  assert.ok(!next.results[0].warnings.some((message) => message.includes('Origem ambígua.')));
+  assert.equal(desktopPDFExport(next, approved).ready, false);
+  assert.deepEqual(doc, snapshot);
+  assert.deepEqual(organizeGuides([doc, other]), first);
+});
+
+function photo(id, page, count = 2) {
+  const doc = guide([stone(), stone()], {
+    id, name: id + '.jpg', guideNumber: 'EX/0001',
+    totals: [{ scope: 'document', unit: 'ch', quantity: '4' }],
+  });
+  Object.assign(doc.pages[0], {
+    printedPage: page, printedPageCount: count, totals: [{ scope: 'page', unit: 'ch', quantity: '2' }],
+  });
+  return doc;
+}
+
+test('repeated articles and complementary sheets survive byte deduplication and reconcile once', () => {
+  const first = photo('A', 1);
+  const second = photo('B', 2);
+  const other = { ...photo('C', 1, 1), guideNumber: 'EX/0002', totals: [] };
+  const doc = organizeGuides([second, other, first, { ...second, name: 'copy.jpg' }]).results[0];
+  assert.deepEqual(doc.warnings, []);
+  assert.equal(doc.incomplete, false);
+  assert.deepEqual(doc.sheets.map((sheet) => sheet.id), ['A', 'C', 'B']);
+  assert.deepEqual(doc.rows.map((row) => row.guideId), ['A', 'A', 'C', 'C', 'B', 'B']);
+  assert.match(doc.text, /De BATALHA \(Guias EX\/0001, EX\/0002\)/);
+  assert.match(doc.text, /6 ch Pedra Azul/);
+  assert.equal(doc.materials[0].sources.length, 6);
+  second.pages[0].totals[0].quantity = '9';
+  const warning = organizeGuides([second, first]).results[0].warnings;
+  assert.equal(warning.length, 1);
+  assert.match(warning[0], /B\.jpg: p\. 1 .*9 ch na guia, 2 na leitura/);
+});
+
+test('missing, repeated and inconsistent printed sheets block export but never hide successful pages', () => {
+  const first = photo('A', 1);
+  for (const docs of [
+    [first], [first, photo('B', 1)], [first, photo('C', 2, 3)], [photo('X', 1, null), photo('Y', 3, null)],
+  ]) {
+    const { results: [result] } = organizeGuides(docs);
+    assert.equal(result.incomplete, true);
+    assert.ok(result.sheets.every((sheet) => sheet.needsReview));
+    assert.equal(result.rows.length, docs.length * 2);
+    assert.ok(result.warnings.some((text) => /folhas/iu.test(text)));
+    assert.equal(desktopPDFExport({ results: [result] }, ({ text }) => ({ text, approved: true })).ready, false);
+  }
+});
+
+test('manual recovery can associate a complementary sheet by number, origin, unloading and printed position', () => {
+  const first = photo('A', 1);
+  const entered = { ...photo('B', null, null), manual: true, manualConfirmed: false, guideNumber: null };
+  const docs = [entered, first];
+  const options = { corrections: new Map([['B', first.guideNumber]]),
+    overrides: new Map([['B', { sheetNumber: 2, sheetCount: 2 }]]) };
+  assert.equal(organizeGuides(docs, options).results[0].incomplete, true);
+  entered.manualConfirmed = true;
+  const [r] = organizeGuides(docs, options).results;
+  assert.equal(r.incomplete, false);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(r.rows.map((row) => row.manual), [false, false, true, true]);
+  assert.deepEqual(r.origins[0].guideNumbers, [first.guideNumber]);
+  assert.equal(desktopPDFExport({ results: [r] }, ({ text }) => ({ text, approved: true })).ready, true);
+  entered.loadingWarehouse = 'Braga';
+  assert.equal(organizeGuides(docs, options).results[0].incomplete, true);
+});
+
+test('invalid overrides cannot discard evidence, remove a gap or move an attachment', () => {
+  const page = photo('D', 3, 3);
+  const snapshot = structuredClone(page);
+  const initial = organizeGuides([page]);
+  assert.match(initial.results[0].warnings.join(' '), /Falta a folha 1/u);
+  for (const invalid of [-1, 0, '...', 1.5, 1e99, NaN]) {
+    const overrides = new Map([[page.id, {
+      loadingWarehouse: 'Lugar', unloadingWarehouse: '??', destinations: { '1:1': 'Fora' },
+      sheetNumber: invalid, sheetCount: invalid, articleCodes: { '1:1': 'INEXISTENTE' },
+    }]]);
+    assert.deepEqual(organizeGuides([page], { overrides }), initial);
+    assert.deepEqual(page, snapshot);
+  }
+  const corrected = new Map([[page.id, { sheetNumber: 1, sheetCount: 1 }]]);
+  const [result] = organizeGuides([page], { overrides: corrected }).results;
+  assert.equal(result.incomplete, false);
+  assert.deepEqual(result.rows, initial.results[0].rows);
+  assert.deepEqual(organizeGuides([page]), initial);
+});
+
+test('manual records require explicit confirmation before approval', () => {
+  const doc = { ...photo('M', 1, 1), totals: [], manual: true };
+  const preliminary = organizeGuides([doc]);
+  assert.equal(preliminary.results[0].incomplete, true);
+  assert.match(preliminary.results[0].text, /2 ch Pedra Azul/);
+  const confirmed = organizeGuides([{ ...doc, manualConfirmed: true }]);
+  assert.equal(confirmed.results[0].incomplete, false);
+  assert.equal(confirmed.results[0].text, preliminary.results[0].text);
+});
+
+test('a manually selected site supersedes repeated routing text without discarding customer or handling notes', () => {
+  const doc = guide([
+    stone({ destination: 'Paris?', notes: 'Destino: Paris?; ENCOMENDA; cliente DEMO' }),
+    stone({ notes: 'Destino: Braga / Paris; RISCADA' }),
+    stone({ notes: 'Destino: local de teste Cliente DEMO; PARA REPARAR' }),
+  ]);
+  const overrides = new Map([[doc.id, { destinations: { '1:1': 'Braga', '1:2': 'Braga', '1:3': 'Braga' } }]]);
+  const [result] = organizeGuides([doc], { overrides }).results;
+  assert.match(result.text, /Para Braga:/u);
+  assert.doesNotMatch(result.text, /Paris/u);
+  assert.match(result.text, /cliente DEMO; ENCOMENDA/u);
+  assert.match(result.text, /RISCADA/u);
+  assert.match(result.text, /PARA REPARAR/u);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /linha 3/u);
+  assert.equal(result.rows[0].original.destination, 'Paris?');
 });

@@ -69,7 +69,7 @@ class CatalogDesktopTests(unittest.TestCase):
         self.context.route(SIM_WORKER_ORIGIN + "/extract", lambda route: route.fulfill(json={"documents": [guide]}))
         self.page.locator("#guides").set_input_files(fixture.file_payload())
         self.page.locator("#analyze-guides").click()
-        expect(self.page.locator("#analysis-status")).to_contain_text("1 guia analisada")
+        expect(self.page.locator("#analysis-status")).to_contain_text("1 fotografia analisada · 1 guia oficial identificada")
         return self.page.locator(".logistics-document")
 
     def test_preview_cancel_conflict_corruption_atomic_failure_update_persistence_and_removal(self):

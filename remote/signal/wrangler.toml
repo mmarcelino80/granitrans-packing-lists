@@ -1,0 +1,29 @@
+name = "granitrans-camera"
+main = ".generated/worker.mjs"
+compatibility_date = "2026-11-19"
+workers_dev = true
+preview_urls = false
+
+# Production serves /phone only. Desktop authorization is on the existing Access Worker.
+[build]
+command = "node build.mjs"
+
+[vars]
+PHONE_ONLY = "true"
+APP_ORIGIN = "https://mmarcelino80.github.io"
+SIGNAL_ORIGIN = "https://granitrans-camera.mmarcelino-pt.workers.dev"
+
+[observability]
+enabled = false
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+# Independent keys for IP and per-location admission. Confirm namespace before release.
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "64040"
+simple = { limit = 30, period = 60 }

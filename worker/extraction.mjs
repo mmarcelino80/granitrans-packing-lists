@@ -8,6 +8,7 @@ export const MAX_IMAGE_PIXELS = 36_000_000;
 export const MAX_OUTPUT_TOKENS = 12_000;
 export const EXTRACTION_MODEL = 'gpt-6-luna';
 export const UPSTREAM_TIMEOUT_MS = 45_000;
+export const TRIAL_TIMEOUT_MS = 90_000;
 
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
 const MAX_RESPONSE_BYTES = 1024 * 1024;
@@ -48,8 +49,8 @@ function invalidExtraction() {
   return new ExtractionError(502, 'invalid_extraction', 'A extração não devolveu dados completos e verificáveis. Tente dividir a guia ou reveja-a manualmente.');
 }
 
-function unknownResult(signal) {
-  if (signal.aborted) {
+function unknownResult(signal, trial) {
+  if (signal.aborted && (!trial || signal.reason?.name === 'TimeoutError')) {
     return new ExtractionError(504, 'extraction_timeout', 'O tempo limite da leitura foi atingido. Não foi possível confirmar o resultado.');
   }
   return new ExtractionError(502, 'extraction_transport', 'A ligação ao serviço foi interrompida. Não foi possível confirmar o resultado.');
@@ -292,6 +293,51 @@ const desktopSchema = record({
   ...extractionSchema.properties,
   pages: pagesWith(record({ ...line.properties, articleCode: nullableText })),
 });
+
+// Keep document and page field names explicit. Only the repeated row keys
+// change on the wire. Decode before applying any field-level safety rules.
+const rowNames = {
+  q: 'quantity', u: 'unit', d: 'description', m: 'commercialName', t: 'thickness',
+  f: 'finish', r: 'reference', c: 'client', w: 'destination', l: 'unloadingLocation',
+  n: 'notes', i: 'issues', a: 'articleCode',
+};
+const repeated = { totals: { $ref: '#/$defs/totals' }, issues: { $ref: '#/$defs/issues' } };
+const printedIndex = { type: ['integer', 'null'] };
+const compactSchema = {
+  ...record({
+    ...desktopSchema.properties,
+    pages: list(record({
+      page: { type: 'integer' }, printedPage: printedIndex, printedPageCount: printedIndex,
+      lines: list(record(Object.fromEntries(Object.entries(rowNames).map(([key, name]) =>
+        [key, name === 'issues' ? repeated.issues : nullableText])))),
+      ...repeated,
+    })),
+    ...repeated,
+  }),
+  $defs: { issues, totals: list(total) },
+};
+
+function expandRows(data) {
+  function fields(items) {
+    for (const issue of items) {
+      if (Object.hasOwn(rowNames, issue.field)) issue.field = rowNames[issue.field];
+    }
+  }
+  fields(data.issues);
+  for (const page of data.pages) {
+    fields(page.issues);
+    for (const key of ['printedPage', 'printedPageCount']) {
+      if (page[key] !== null && (page[key] < 1 || page[key] > 9999)) {
+        page[key] = null;
+        page.issues.push({ field: key, reason: 'ambiguous', detail: 'Numeração impressa por confirmar.' });
+      }
+    }
+    page.lines = page.lines.map((row) => {
+      fields(row.i);
+      return Object.fromEntries(Object.entries(rowNames).map(([key, name]) => [name, row[key]]));
+    });
+  }
+}
 const missingGuideNumber = /^(?:n\s*\/\s*a|n\.d\.|\[guia por confirmar\]|null|undefined|ileg[íi]vel|ausente|desconhecido|sem n[úu]mero|em falta|por confirmar|n[ãa]o (?:identificado|dispon[íi]vel|indicado|leg[íi]vel|consta|aplic[áa]vel))$/iu;
 
 const guideInstructions = `Extract shipping material rows only from the supplied Granitrans loading guide.
@@ -319,6 +365,18 @@ Use Qnt for physical slab quantity including encosto. Chapa, Chapas, CH and CHS 
 Separate client code, unloadingLocation, destination and notes from the product. Keep notes once, semicolon-separated: explicit STOCK, ENCOMENDA, COMMANDE, COMANDE, PEDIDO for orders, CLIENTE FINAL with name, damage, preparation and treatments including ESCOVAR and repairs. Never infer STOCK. Absent client: null without issue. Incomplete or unreadable customer, final name or order: keep legible labels and flag client.
 Use null for absent or doubtful values and [] for empty lists. Report each real doubt once in issues on the affected row, page or document with the exact field key, reason and brief detail in European Portuguese.`;
 
+const compactInstructions = `${guideInstructions}
+Keep identical rows separate and join wrapped Designação text within each row. Copy exactly, preserving accents, case, symbols, leading zeros and spaces. Never guess, correct or translate.
+Use page for the file index. printedPage and printedPageCount are ONLY the original sheet number and total explicitly printed (e.g. 2/5). Use null independently when unknown. Copy guideNumber only from the official guide number field including series, never filename, page, order, lot, customer or article.
+Read loadingWarehouse and unloadingWarehouse verbatim from Local de Carga and Local de Descarga only, never headings or addresses. loadingDate YYYY-MM-DD. Flag missing/uncertain identifiers, dates and warehouses. Sites: ${DESKTOP_WAREHOUSE_NAMES.join(', ')}. Mealhada means Coimbra, Lyon means Valence; preserve printed text. Logística is distinct from Negrais, valid as origin, transfer, unloading or destination.
+Row keys: ${Object.entries(rowNames).map(([key, name]) => key + '=' + name).join(', ')}.
+a: copy this row's Código only. Never swap 0/O, 1/I, 1/L, 5/S, 8/B or 2/Z. Never reconstruct or use other identifiers. Missing/uncertain: null without issue.
+d: verbatim material, unit words, brands, finishes, codes and references (001,2; 002; [B01]). Fill attributes only when explicit. Thickness only from Designação including printed unit, never Esp. Omit row numbers, lots, coordinates, dimensions in Comp/Alt, addresses, fiscal/vehicle data and prices.
+q/u: strings, quantity without unit. Use Qnt for slabs including encosto (Chapa/Chapas/CH/CHS = ch). Explicit physical counts and units in Designação override administrative quantities, including equipment and pairs of cavaletes. Flag contradictory counts/units. Never infer slabs from Quant: or m². Omit secondary area per row for physical goods. Keep real m² quantities and all printed totals with scope (document at root, page on page, destination where printed).
+w: only explicit article routing (Destino, Destination, Destino final, Para), prefer onward site. Never infer from customer, brand, treatment or address. Destino: França means FRANÇA note only. No explicit destination: null without issue. Flag unknown, unreadable or conflicting routes and keep legible routing in notes.
+Separate customer code, unloading location, destination and notes from product. Keep notes once: explicit STOCK, ENCOMENDA/COMMANDE/COMANDE/PEDIDO, CLIENTE FINAL with name, order references, damage, preparation, treatments, ESCOVAR and repairs. Never infer STOCK. Absent client: null without issue. Incomplete customer/name/order: preserve legible text and flag client.
+Use null for absent/doubtful values, [] for empty lists. Flag each real doubt once at affected scope with full field name, reason and brief detail in European Portuguese.`;
+
 function chunkedBase64(bytes) {
   // The chunk size is a multiple of three, so only the final Base64 chunk has padding.
   const chunkSize = 24 * 1024;
@@ -338,8 +396,11 @@ function documentInput(bytes, mimeType, desktop) {
 }
 
 function matchesSchema(value, schema) {
+  // Only locally declared schema references above are resolved.
+  if (schema === repeated.issues) return matchesSchema(value, compactSchema.$defs.issues);
+  if (schema === repeated.totals) return matchesSchema(value, compactSchema.$defs.totals);
   if (value === null) return Array.isArray(schema.type) && schema.type.includes('null');
-  switch (schema.type) {
+  switch (Array.isArray(schema.type) ? schema.type[0] : schema.type) {
     case 'object':
       return typeof value === 'object'
         && !Array.isArray(value)
@@ -375,9 +436,12 @@ function discardDoubtfulCodes(data) {
   }
 }
 
-function parseDocument(responseBody, expectedPages, schema) {
+function parseDocument(responseBody, expectedPages, schema, preserve) {
   if (responseBody?.status === 'incomplete' && responseBody.incomplete_details?.reason === 'max_output_tokens') {
     throw new ExtractionError(502, 'extraction_token_limit', 'A leitura atingiu o limite de saída. Divida a guia ou confira-a manualmente.');
+  }
+  if (schema === compactSchema && responseBody?.status === 'incomplete') {
+    throw new ExtractionError(502, 'extraction_incomplete', 'O serviço devolveu uma leitura incompleta.');
   }
   if (!responseBody || responseBody.status !== 'completed' || responseBody.error || responseBody.incomplete_details) {
     throw invalidExtraction();
@@ -405,6 +469,9 @@ function parseDocument(responseBody, expectedPages, schema) {
     || data.totals.some(({ scope }) => scope === 'page')) {
     throw invalidExtraction();
   }
+  // The isolated comparison receives only validated document fields.
+  const snapshot = preserve && schema === compactSchema ? structuredClone(data) : null;
+  if (schema === compactSchema) expandRows(data);
   if (data.guideNumber != null) {
     // Keep the remaining extraction usable when the model both proposes a
     // number and marks it as uncertain. Never coerce, trim or rebuild the ID.
@@ -415,21 +482,25 @@ function parseDocument(responseBody, expectedPages, schema) {
       data.guideNumber = null;
     }
   }
-  if (schema === desktopSchema) discardDoubtfulCodes(data);
+  if (schema === desktopSchema || schema === compactSchema) discardDoubtfulCodes(data);
+  if (snapshot) data.trialSource = snapshot;
   return data;
 }
 
-export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, fetcher = fetch, signal, desktop = false, trialEffort } = {}) {
+export async function extractDocument({ id, name, bytes, mimeType }, {
+  apiKey, fetcher = fetch, signal, desktop = false, trial = false, optimized = trial, trialEffort, trialResponse,
+} = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) {
     throw new ExtractionError(503, 'extraction_unavailable', 'A leitura automática está indisponível.');
   }
   const expectedPages = await documentPageCount(bytes, mimeType);
-  const schema = desktop ? desktopSchema : extractionSchema;
+  const compact = desktop && optimized;
+  const schema = compact ? compactSchema : desktop ? desktopSchema : extractionSchema;
   const request = {
     model: EXTRACTION_MODEL,
     store: false,
     reasoning: { effort: desktop && trialEffort === 'low' ? 'low' : 'medium' },
-    instructions: desktop ? desktopInstructions : mobileInstructions,
+    instructions: compact ? compactInstructions : desktop ? desktopInstructions : mobileInstructions,
     input: [{
       role: 'user',
       content: [
@@ -440,19 +511,21 @@ export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, f
     text: { format: { type: 'json_schema', name: 'packing_list_guide', strict: true, schema } },
     max_output_tokens: MAX_OUTPUT_TOKENS,
   };
-  signal ??= AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
+  signal ??= AbortSignal.timeout(compact ? TRIAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS);
 
-  let response;
+  let response, started;
   try {
+    const payload = JSON.stringify(request);
+    if (compact) started = Date.now();
     response = await fetcher(RESPONSES_URL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
+      body: payload,
       redirect: 'manual',
       signal,
     });
   } catch {
-    throw unknownResult(signal);
+    throw unknownResult(signal, compact);
   }
 
   const redirected = response.status >= 300 && response.status < 400;
@@ -475,13 +548,31 @@ export async function extractDocument({ id, name, bytes, mimeType }, { apiKey, f
     responseBytes = await readBoundedBytes(response.body, MAX_RESPONSE_BYTES, invalidExtraction);
   } catch (error) {
     if (error instanceof ExtractionError) throw error;
-    throw unknownResult(signal);
+    throw unknownResult(signal, compact);
   }
+  const received = compact && Date.now();
+  let usage;
   try {
     const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(responseBytes));
-    return { id, name, ...parseDocument(body, expectedPages, schema) };
+    if (compact) usage = body?.usage;
+    return { id, name, ...parseDocument(body, expectedPages, schema, trial && trialEffort === 'low') };
   } catch (error) {
     if (error instanceof ExtractionError) throw error;
     throw invalidExtraction();
+  } finally {
+    if (compact && trialResponse) {
+      // Never retain the usage object, raw response, IDs or arbitrary headers.
+      // Round trip includes transport. Only the provider can report its own time.
+      const elapsed = response.headers?.get?.('openai-processing-ms');
+      const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+      trialResponse({
+        providerRoundTripMs: Math.max(0, received - started),
+        providerProcessingMs: /^\d{1,8}(?:\.\d+)?$/u.test(elapsed) ? Math.round(Number(elapsed)) : null,
+        responseValidationMs: Math.max(0, Date.now() - received),
+        inputTokens: count(usage?.input_tokens), outputTokens: count(usage?.output_tokens),
+        reasoningTokens: count(usage?.output_tokens_details?.reasoning_tokens),
+        cachedTokens: count(usage?.input_tokens_details?.cached_tokens),
+      });
+    }
   }
 }

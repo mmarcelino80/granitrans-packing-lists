@@ -1,0 +1,6 @@
+# Append to the verified production configuration after deploying granitrans-camera.
+# The Room belongs to the signal Worker, so no migration runs on the quota Worker.
+[[durable_objects.bindings]]
+name = "CAMERA_ROOM"
+class_name = "Room"
+script_name = "granitrans-camera"

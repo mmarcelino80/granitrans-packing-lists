@@ -174,7 +174,7 @@ class PreviewDownloadTests(unittest.TestCase):
             page.locator("#analyze-guides").click()
             expect(page.locator("#analysis-time")).to_be_visible()
             expect(page.locator("#analysis-time")).to_have_text(re.compile(r"^\d+,\d s$"))
-            expect(page.locator("#analysis-status")).to_contain_text("1 guia analisada")
+            expect(page.locator("#analysis-status")).to_contain_text("1 fotografia analisada · 1 guia oficial identificada")
             expect(page.locator(".logistics-global-notices li, .logistics-document-notices")).to_have_count(0)
             card = page.locator(".logistics-document")
             expect(card).to_have_count(1)
@@ -196,7 +196,9 @@ class PreviewDownloadTests(unittest.TestCase):
                     self.skipTest("A conferência do texto do PDF requer pdftotext (Poppler).")
                 printed = run(["pdftotext", "-raw", str(path), "-"],
                               capture_output=True, check=True, encoding="utf-8").stdout
-                self.assertEqual(printed.split(), (card.locator("h3").inner_text() + "\n" + text).split())
+                approved = re.sub(r"^De .+$", r"\g<0> 16 ch", text, flags=re.M)
+                expected = card.locator("h3").inner_text() + "\n" + approved + "\nTOTAL DA CARGA — 16 chapas"
+                self.assertEqual(printed.split(), expected.split())
                 self.assertNotRegex(printed, r"\d+,\d s\b|Tempo total|Média de|s/guia")
             context.close()
             browser.close()

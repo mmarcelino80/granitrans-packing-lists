@@ -11,7 +11,9 @@ const material = {
 };
 function guide(unloadingWarehouse, lines = [material]) {
   return {
-    id: unloadingWarehouse, name: unloadingWarehouse + '.pdf', guideNumber: '0003',
+    id: unloadingWarehouse, name: unloadingWarehouse + '.pdf',
+    // Independent discharges are different official guides.
+    guideNumber: unloadingWarehouse === 'Negrais' ? '0003' : 'TEST/' + (unloadingWarehouse || 'pending'),
     loadingWarehouse: 'Braga', unloadingWarehouse, loadingDate: '2026-11-26',
     pages: [{ page: 1, lines, issues: [], totals: [] }], issues: [], totals: [],
   };
@@ -108,7 +110,7 @@ test('a doubtful final customer cannot be approved by acknowledging warnings alo
     ...material, notes: 'CLIENTE FINAL', issues: [{ field: 'client', detail: 'Nome ambíguo' }],
   }])]);
   assert.ok(desktopReviewIssue(result.text, result.originCount));
-  assert.match(result.text, /Date de chargement:.*\n\nDe BRAGA \(Guia \/ Bon 0003\)\n\nPara Paris \/ Pour Paris:/);
+  assert.match(result.text, /Date de chargement:.*\n\nDe BRAGA \(Guia \/ Bon TEST\/Paris\)\n\nPara Paris \/ Pour Paris:/);
   assert.equal(desktopReviewIssue(result.text.replace('[Cliente final por confirmar]', 'CLIENT FINAL TEST'), 1), '');
 });
 

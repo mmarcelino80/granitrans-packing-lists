@@ -19,7 +19,7 @@ export const MOBILE_WAREHOUSE_NAMES = Object.freeze([...sites].sort((a, b) => a[
 export const DESKTOP_WAREHOUSE_NAMES = Object.freeze(sites.map(([id, , , alias]) => alias ? id + ' / ' + alias : id));
 export const FRENCH_WAREHOUSES = Object.freeze(sites.filter(([, language]) => language === 'pt-fr').map(([id]) => id));
 
-const fold = (value) => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+const fold = (value) => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ')
   .trim().replace(/^[\s.:,;()[\]–—-]+|[\s.:,;()[\]–—-]+$/gu, '').replace(/\s*[/–—-]\s*/gu, '/');
 const names = new Map();
 for (const [id, language, , alias] of sites) {
@@ -34,6 +34,11 @@ for (const [id, language, , alias] of sites) {
     add(alias + '/' + id, combined);
   }
 }
+
+// Internal guides use the physical locality. Keep Coimbra as the only
+// label and leave the historical French mobile route and prompt untouched.
+names.set('logistica e producao', names.get('logistica'));
+names.set('mealhada', names.get('coimbra'));
 
 // Match the complete field only. Never infer a warehouse from a substring.
 export const warehouseInfo = (value) => names.get(fold(value));

@@ -118,7 +118,7 @@ function boxCount(commands) {
 
 test('one vector checkbox per material line, including French markers and wrapped rows', async () => {
   const pdf = await toPDF('PACKING LIST', [
-    'Data de carga: 15/12/2026', '', 'De BRAGA (Guia 740011)', 'Para Negrais:', '1 ch Pedra', '4 pares de cavaletes', '2 paletes',
+    'Data de carga / Date de chargement: 15/12/2026', '', 'De BRAGA (Guia / Bon 740011)', 'Para Paris / Pour Paris:', '1 ch Pedra', '4 pares de cavaletes', '2 paletes',
     '3 chapas de encosto', '-4 ch ' + 'Quartzo '.repeat(40), '5 m² Pedra',
   ].join('\n'));
   const [commands] = await pageStreams(pdf);
@@ -154,7 +154,11 @@ for (const [site, date, single, plural, item] of [
     const origins = runs.filter((run) => run.size === 15);
     assert.equal(origins.length, 2);
     for (const origin of origins) {
-      const [guide, destination, material] = runs.slice(runs.indexOf(origin) + 1);
+      const [guide, subtotal, destination, material] = runs.slice(runs.indexOf(origin) + 1);
+      assert.equal(subtotal.weight, 'Bold');
+      assert.deepEqual(subtotal.color, [0, 0, 0]);
+      assert.equal(subtotal.y, origin.y);
+      assert.ok(subtotal.x > guide.x + 120);
       assert.equal(origin.weight, 'Bold');
       assert.deepEqual(origin.color, [150 / 255, 2 / 255, 11 / 255]);
       assert.equal(guide.y, origin.y);
@@ -170,7 +174,13 @@ for (const [site, date, single, plural, item] of [
     }
     const raw = extract(t, pdf, '-raw');
     if (raw === undefined) return;
-    assert.equal(normalized(raw), normalized(title + ' ' + body));
+    const [sub, total] = {
+      Negrais:['1 ch','TOTAL DA CARGA — 2 chapas'],
+      Logística:['2 ch','TOTAL DA CARGA — 4 chapas'],
+      Santiago:['2 tablas','TOTAL DE LA CARGA — 4 tablas'],
+      Paris:['2 chapas / tranches','TOTAL DA CARGA / TOTAL DU CHARGEMENT — 4 chapas / tranches'],
+    }[site];
+    assert.equal(normalized(raw), normalized(title + ' ' + body.replace(/^De .+$/gmu, '$& ' + sub) + ' ' + total));
     const bounds = extract(t, pdf, '-bbox');
     const names = [...bounds.matchAll(/xMax="([\d.]+)" [^>]+>(BRAGA|LOULÉ)<\/word>/gu)];
     assert.equal(names.length, 2);
@@ -194,7 +204,8 @@ test('one material continuing across pages does not repeat the box or lose the n
   assert.ok(pages.slice(1, -1).every((page) => boxCount(page) === 0));
   const raw = extract(t, pdf, '-raw');
   if (raw === undefined) return;
-  assert.equal(normalized(raw), normalized(documentTitle('Negrais') + ' ' + body));
+  assert.equal(normalized(raw), normalized(documentTitle('Negrais') + ' ' + body.replace('000765)', '000765) 1 ch · 3 paletes')
+    + ' TOTAL DA CARGA — 1 chapa · 3 paletes'));
 });
 
 test('wrapped guide lists stay inside the page without creating additional checkboxes', async (t) => {
@@ -211,7 +222,7 @@ test('wrapped guide lists stay inside the page without creating additional check
   const raw = extract(t, pdf, '-raw');
   if (raw === undefined) return;
   assert.deepEqual(raw.match(/\b8\d{5}\b/gu), numbers);
-  assert.match(normalized(raw.split('\f').filter((s) => s.trim()).at(-1)), /800899\) Para Negrais: 1 ch PEDRA TESTE/u);
+  assert.match(normalized(raw.split('\f').filter((s) => s.trim()).at(-1)), /800899\) 1 ch Para Negrais: 1 ch PEDRA TESTE TOTAL DA CARGA — 1 chapa/u);
   const bounds = extract(t, pdf, '-bbox');
   const words = [...bounds.matchAll(/<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">/gu)];
   assert.ok(words.length >= numbers.length);
@@ -247,8 +258,10 @@ for (const [first, second] of [[1, 1], [82, 53]]) {
     if (raw === undefined) return;
     const sheets = raw.split('\f').map(normalized).filter(Boolean);
     assert.equal(sheets.length, pages.length);
-    assert.equal(sheets.slice(0, logos[1]).join(' '), normalized(a.title + ' ' + a.text));
-    assert.equal(sheets.slice(logos[1]).join(' '), normalized(b.title + ' ' + b.text));
+    const expected = (s, n) => normalized(s.title + ' ' + s.text.replace(/^De .+$/mu, '$& ' + n + ' ch')
+      + ' TOTAL DA CARGA — ' + n + (n === 1 ? ' chapa' : ' chapas'));
+    assert.equal(sheets.slice(0, logos[1]).join(' '), expected(a, first));
+    assert.equal(sheets.slice(logos[1]).join(' '), expected(b, second));
   });
 }
 
@@ -261,5 +274,18 @@ test('no other pairing, reversal or conflicting loading date is permitted', asyn
   const b = section('Logística', 16, 1);
   for (const text of [' ', b.text.replace('15/12/2026', '16/12/2026')]) {
     await assert.rejects(toPDF(a.title, a.text, { ...b, text }), /mesma data de carga/u);
+  }
+});
+
+test('a trailing total never occupies a page alone, including after a wrapped line', async t => {
+  for (const n of [27,28,29,30,31,32]) {
+    const doc = section('Coimbra',20,n);
+    const pdf = await toPDF(doc.title, doc.text + ' pedra'.repeat(n % 2 ? 40 : 0));
+    const pages = await pageStreams(pdf);
+    assert.ok(pages.every(page => boxCount(page) > 0));
+    const raw = extract(t, pdf, '-raw');
+    if (raw === undefined) return;
+    assert.equal(raw.match(/TOTAL DA CARGA/gu).length,1);
+    assert.ok(raw.split('\f').filter(s => s.trim()).at(-1).includes('TESTE 20-' + n));
   }
 });

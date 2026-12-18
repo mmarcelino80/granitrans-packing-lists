@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createExtractionClient } from './extraction-client.mjs';
+import { createExtractionClient, trialDiagnosticFields } from './extraction-client.mjs';
 
 const origin = 'https://packing-api.example';
 const guide = new File(['synthetic test'], 'guia.png', { type: 'image/png' });
@@ -71,6 +71,32 @@ async function login(client, window, options) {
   return { popup, handle: await pending };
 }
 
+test('only an authenticated trial desktop can request the second round and receive token counts', async () => {
+  for (const [desktop, trial] of [[true, true], [false, true], [true, false]]) {
+    const window = fakeWindow();
+    const client = createExtractionClient(origin, window.page);
+    for (const trialRound of ['2-compare', 2, 'invalid', undefined]) {
+      const logged = client.login({ desktop, trialRound });
+      const popup = window.popups[0];
+      if (trialRound === '2-compare') window.confirm(popup, { trial });
+      const handle = await logged;
+      let diagnostics;
+      const read = client.extract(guide, handle, attempt, null, value => { diagnostics = value; });
+      const expected = desktop && trial && [2, '2-compare'].includes(trialRound) ? trialRound : undefined;
+      assert.equal(popup.messages.at(-1).data.trialRound, expected);
+      window.result(popup, 200, { documents:[document], trialMetrics: {
+        inputTokens:13, outputTokens:'private', reasoningTokens:-1, cachedTokens:0, request:'private',
+      } });
+      assert.deepEqual(await read, document);
+      assert.equal(diagnostics.inputTokens, desktop && trial ? 13 : undefined);
+      assert.equal(diagnostics.cachedTokens, desktop && trial ? 0 : undefined);
+      assert.equal(diagnostics.outputTokens, desktop && trial ? null : undefined);
+      assert.equal(diagnostics.reasoningTokens, desktop && trial ? null : undefined);
+      assert.doesNotMatch(JSON.stringify(diagnostics), /private/);
+    }
+  }
+});
+
 test('desktop closes the verified popup only after receiving the final guide', async () => {
   const window = fakeWindow();
   const client = createExtractionClient(origin, window.page);
@@ -127,7 +153,7 @@ test('desktop leaves the window open if identity is lost or the last exchange is
     const client = createExtractionClient(origin, window.page);
     const { popup, handle } = await login(client, window, { desktop: true });
     const request = client.extract(guide, handle, attempt);
-    if (status === null) window.fireTimer(55_000);
+    if (status === null) window.fireTimer(110_000);
     else window.result(popup, status, response);
     await assert.rejects(request);
     client.finish(handle);
@@ -299,4 +325,134 @@ test('a later success does not mask an unconfirmed parallel request', async () =
   await b;
   client.finish(handle);
   assert.equal(popup.closed, false);
+});
+
+async function trialConnection() {
+  const win = fakeWindow();
+  const client = createExtractionClient(origin, win.page);
+  const login = client.login({ desktop:true });
+  const [popup] = win.popups;
+  win.confirm(popup, {trial:true});
+  const handle = await login;
+  const diagnostics = [];
+  const send = id => client.extract(guide, handle, id, undefined, info => diagnostics.push(info));
+  return { win, client, popup, handle, diagnostics, send };
+}
+
+test('trial receives partial out-of-order results with per-file metrics, never unlocks a reserved retry', async () => {
+  const { win, popup, diagnostics, send } = await trialConnection();
+  const batch = Promise.allSettled(['1','2','3'].map(send));
+  assert.equal([...win.timers.values()].filter(t=>t.duration===110_000).length,3);
+  const trialMetrics = {phase:'upstream', workerMs:2800, authMs:44, quotaMs:61, readMs:240,
+    prepareMs:10, providerStatus:200, privateDetail:'never log this'};
+  for (const id of ['3','2','1']) {
+    const reply = id === '2' ? {diagnosticCode:'extraction_timeout',error:'Tempo excedido.'}
+      : {documents:[{...document,name:id+'.jpg'}]};
+    win.fromPopup(popup, {type:'granitrans:result',requestId:id,status:id==='2'?504:200,
+      result:{...reply, trialMetrics, trialUpstreamMs:2400}, bridgeMs:2912});
+  }
+  const replies = await batch;
+  assert.deepEqual(replies.map(r=>r.status),['fulfilled','rejected','fulfilled']);
+  assert.equal(replies[1].reason.alreadyAccepted,true);
+  assert.equal(replies[1].reason.canStartNewAttempt,false);
+  assert.deepEqual(replies[1].reason.diagnostic,diagnostics[1]);
+  assert.equal(diagnostics[1].attempt,'reserved');
+  assert.equal(diagnostics[1].status,504);
+  assert.equal(diagnostics[1].phase,'upstream');
+  assert.equal(diagnostics[1].code,'extraction_timeout');
+  assert.equal(diagnostics[1].authMs,44);
+  assert.equal(diagnostics[1].upstreamMs,2400);
+  assert.equal(diagnostics[1].bridgeMs,2912);
+  assert.equal(diagnostics[2].attempt,'completed');
+  assert.doesNotMatch(JSON.stringify(diagnostics),/privateDetail|log this|\.jpg|Tempo excedido|nonce|token/);
+  assert.equal(popup.messages.filter(m=>m.data.type==='granitrans:extract').length,3);
+  assert.equal(win.timers.size,0);
+});
+
+test('trial separates provider errors from Access and never displays the server response', async () => {
+  for (const [supplied, providerStatus, phrase] of [
+    ['extraction_rejected', 401, 'autenticação do serviço de leitura'],
+    ['extraction_authentication', 401, 'autenticação do serviço de leitura'],
+    ['extraction_invalid_key', 401, 'chave do ensaio é inválida'],
+    ['extraction_ip_restricted', 401, 'endereço IP'],
+    ['extraction_organization', 401, 'organização'],
+    ['extraction_permission', 403, 'permissão'],
+    ['extraction_model', 404, 'modelo'],
+    ['extraction_quota', 429, 'saldo'],
+    ['extraction_busy', 429, 'limite de pedidos'],
+    ['extraction_schema', 400, 'esquema JSON'],
+    ['extraction_parameter', 400, 'parâmetro'],
+    ['extraction_provider', 500, 'erro interno'],
+    ['extraction_redirect', 307, 'redirecionamento'],
+    ['extraction_rejected', 422, 'rejeitou'],
+    ['untrusted', 502, 'Leitura não confirmada'],
+  ]) {
+    const {win, popup, send, diagnostics} = await trialConnection();
+    const pending = send(attempt);
+    win.result(popup, 502, {
+      diagnosticCode: supplied, error:'untrusted', raw:'untrusted',
+      trialMetrics:{phase:'upstream', providerStatus, inputTokens:'untrusted', headers:'untrusted'},
+    });
+    await assert.rejects(pending, error => {
+      assert(error.alreadyAccepted && !error.canStartNewAttempt);
+      assert(error.message.includes(phrase), error.message);
+      assert.match(error.message, /reservada.*Faturação por confirmar/u);
+      assert.doesNotMatch(error.message, /sessão|untrusted|Volte a analisar/u);
+      return true;
+    });
+    const diagnosticCode = supplied === 'untrusted' ? 'ambiguous_request'
+      : supplied === 'extraction_rejected' && providerStatus === 401 ? 'extraction_authentication' : supplied;
+    assert.deepEqual(trialDiagnosticFields(diagnostics[0]), {
+      status:502, providerStatus, diagnosticCode, phase:'upstream', attempt:'reserved',
+    });
+    assert.doesNotMatch(JSON.stringify(diagnostics), /untrusted/);
+    assert.equal(popup.messages.filter(m => m.data.type === 'granitrans:extract').length, 1);
+    assert.equal(win.timers.size, 0);
+  }
+});
+
+test('a configuration rejection after session verification is not a provider reservation', async () => {
+  const {win, popup, send, diagnostics} = await trialConnection();
+  const pending = send(attempt);
+  win.result(popup, 503, {diagnosticCode:'extraction_key_format', error:'untrusted'});
+  await assert.rejects(pending, error => {
+    assert(!error.alreadyAccepted && !error.canStartNewAttempt);
+    assert.match(error.message, /formato inválido.*nem reserva/u);
+    assert.doesNotMatch(error.message, /untrusted/u);
+    return true;
+  });
+  assert.deepEqual(trialDiagnosticFields(diagnostics[0]), {
+    status:503, providerStatus:null, diagnosticCode:'extraction_key_format', phase:'prepare', attempt:'not_sent',
+  });
+});
+
+test('trial diagnostic export rejects arbitrary labels and invalid HTTP status values', () => {
+  const row = trialDiagnosticFields({code:'untrusted', phase:'untrusted', attempt:'untrusted',
+    status:'502', providerStatus:600, headers:'untrusted', error:'untrusted', requestId:'untrusted'});
+  assert.deepEqual(row, {diagnosticCode:null, phase:null, attempt:null, status:null, providerStatus:null});
+});
+
+test('trial distinguishes ambiguous transport, timeout, invalid data, quota, input and auth failures',async () => {
+  for (const [status,result,code,attemptState] of [
+    [0,null,'bridge_transport','unknown'],
+    [0,{diagnosticCode:'bridge_timeout'},'bridge_timeout','unknown'],
+    [200,{code:'unexpected-private-text'},'invalid_extraction','unknown'],
+    [401,{},'authentication','not_sent'],
+    [429,{error:'Quota'},'quota_exhausted','blocked'],
+    [429,{error:'Limite',code:'trial_limit'},'trial_limit','blocked'],
+    [422,{error:'Imagem',code:'invalid_image',trialMetrics:{phase:'read'}},'invalid_image','not_sent'],
+    [409,{error:'Reserva',code:'duplicate_request'},'duplicate_request','reserved'],
+    [502,{error:'Falha',code:'invalid_extraction',trialMetrics:{phase:'upstream'}},'invalid_extraction','reserved'],
+    [null,null,'client_timeout','unknown'],
+  ]) {
+    const {win,popup,send,diagnostics} = await trialConnection();
+    const pending = send(attempt);
+    if (status===null) win.fireTimer(110_000);
+    else win.result(popup,status,result);
+    await assert.rejects(pending,error=>!error.canStartNewAttempt && error.diagnostic === diagnostics[0]);
+    assert.equal(diagnostics[0].code,code);
+    assert.equal(diagnostics[0].attempt,attemptState);
+    assert.equal(win.timers.size,0);
+    assert.doesNotMatch(JSON.stringify(diagnostics),/private-text/);
+  }
 });
